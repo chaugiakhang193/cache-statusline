@@ -1,0 +1,6 @@
+{
+  "name": "cache-statusline",
+  "description": "A status band above the prompt: workspace, plan usage, prompt-cache countdown, Codex quota",
+  "owner": { "name": "chaugiakhang193" },
+  "plugins": [{ "name": "cache-statusline", "source": "./" }]
+}
