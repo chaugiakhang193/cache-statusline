@@ -427,6 +427,30 @@ function codexWindows(account, now) {
   return f || w ? { five: f, week: w } : null
 }
 
+// Codex's own quota, as the server last sent it, shared with the Claude
+// terminal line and band: they otherwise read it from the newest rollout,
+// which lags while Codex has no turn to write one (a fresh thread, quota used
+// elsewhere). Written only when it changes, so `at` is when this value came;
+// to a temp name and renamed, so a reader never sees half a file.
+const CODEX_LIMITS_FILE = path.join(os.tmpdir(), 'cache-statusline-cli', 'codex-limits.json')
+let sharedCodex = null
+
+function shareCodexLimits(account, now) {
+  const limits = account?.rate_limits ?? []
+  const own = limits.find(l => l.limit_id === 'codex') ?? limits[0]
+  if (!own) return
+  const pick = w => (w ? { used_percent: w.used_percent, resets_at: w.resets_at } : null)
+  const body = JSON.stringify({ primary: pick(own.primary_limit), secondary: pick(own.secondary_limit) })
+  if (body === sharedCodex) return
+  try {
+    fs.mkdirSync(path.dirname(CODEX_LIMITS_FILE), { recursive: true })
+    const tmp = CODEX_LIMITS_FILE + '.tmp'
+    fs.writeFileSync(tmp, `{"at":${now},"rate_limits":${body}}`)
+    fs.renameSync(tmp, CODEX_LIMITS_FILE)
+    sharedCodex = body
+  } catch {}
+}
+
 // Claude's quota from the file a Claude session left; cells, or null.
 function claudeWindows(now) {
   let saved
@@ -662,6 +686,7 @@ function render(state) {
 
   const claude = claudeWindows(now)
   const codex = codexWindows(state?.account, now)
+  shareCodexLimits(state?.account, now)
   // The session block's two lines sit beside the claude and codex rows; a
   // missing quota row keeps its columns empty.
   const [ctxLine, cacheLine] = sessionLines(threadContext(thread.id, now), now)

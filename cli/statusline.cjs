@@ -516,7 +516,8 @@ function lastCodexSnapshot(text) {
       if (event?.payload?.type !== 'token_count' || !limits) continue
       // Other quota buckets can appear beside the regular Codex one.
       if (limits.limit_id && limits.limit_id !== 'codex') continue
-      return { five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+      const at = Date.parse(event.timestamp)
+      return { at: isFinite(at) ? at : 0, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
     } catch {}
   }
   return null
@@ -547,12 +548,33 @@ function newestCodexRollout(now) {
   return null
 }
 
+// The quota the Codex footer last got from the server, or null: fresher than
+// the rollouts while Codex is open, since a rollout is written only on a turn.
+const CODEX_LIMITS_FILE = path.join(STATE_DIR, 'codex-limits.json')
+
+function sharedCodexSnapshot() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(CODEX_LIMITS_FILE, 'utf8'))
+    const limits = saved?.rate_limits
+    if (typeof saved?.at !== 'number' || !limits) return null
+    return { at: saved.at, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+  } catch {
+    return null
+  }
+}
+
+// The newest of the rollout's last record, the footer's shared quota and the
+// snapshot kept from before (a newer rollout without a quota record yet keeps
+// the older one).
 function readCodex(previous, now) {
   const rollout = newestCodexRollout(now)
-  if (!rollout) return previous ?? null
-  const snapshot = lastCodexSnapshot(readTail(rollout.file, rollout.size, CODEX_TAIL_BYTES))
-  // A newer rollout without a quota record yet keeps the older snapshot.
-  return snapshot ?? previous ?? null
+  const candidates = [
+    rollout ? lastCodexSnapshot(readTail(rollout.file, rollout.size, CODEX_TAIL_BYTES)) : null,
+    sharedCodexSnapshot(),
+    previous,
+  ].filter(Boolean)
+  if (candidates.length === 0) return null
+  return candidates.reduce((a, b) => ((b.at ?? 0) > (a.at ?? 0) ? b : a))
 }
 
 // A window whose reset has passed since Codex last ran has started over, so

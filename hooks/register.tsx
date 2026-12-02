@@ -38,6 +38,8 @@ function emptyActive(): ActiveRepo {
 // session too, not only once a terminal session drew its status line.
 const SHARED_USAGE_DIR = 'cache-statusline-cli'
 const SHARED_USAGE_FILE = 'claude-limits.json'
+// The quota the Codex footer last got from the server, beside it.
+const SHARED_CODEX_FILE = 'codex-limits.json'
 
 // A reset this close reads in yellow.
 const SOON_MS = 15 * 60_000
@@ -333,11 +335,35 @@ async function newestCodexRollout($: EngineInterface, root: string, now: number)
   return null
 }
 
+// The Codex footer's shared quota, or null: fresher than the rollouts while
+// Codex is open, since a rollout is written only on a turn.
+async function sharedCodexSnapshot($: EngineInterface): Promise<CodexSnapshot | null> {
+  const root = await tempRoot($)
+  if (!root) return null
+  try {
+    const text = await $.fs.read(`${root}/${SHARED_USAGE_DIR}/${SHARED_CODEX_FILE}`)
+    const saved = typeof text === 'string' ? JSON.parse(text) : null
+    const limits = saved?.rate_limits
+    if (typeof saved?.at !== 'number' || !limits) return null
+    return { at: saved.at, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+  } catch {
+    return null
+  }
+}
+
+// The newer of the newest rollout's last record and the footer's shared quota.
 async function readCodex($: EngineInterface, cache: CodexCache, now: number): Promise<CodexSnapshot | null> {
+  const fromRollout = await readRollout($, cache, now)
+  const shared = await sharedCodexSnapshot($)
+  if (!fromRollout || !shared) return fromRollout ?? shared
+  return shared.at > fromRollout.at ? shared : fromRollout
+}
+
+async function readRollout($: EngineInterface, cache: CodexCache, now: number): Promise<CodexSnapshot | null> {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
   if (!home) return null
   const file = await newestCodexRollout($, `${home.replace(/\\/g, '/')}/.codex/sessions`, now)
-  if (!file) return null
+  if (!file) return cache.snapshot
   if (file.path === cache.file && file.size === cache.size) return cache.snapshot
 
   const offset = Math.max(0, file.size - CODEX_TAIL_BYTES)

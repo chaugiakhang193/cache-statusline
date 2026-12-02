@@ -62,8 +62,11 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   share of the context window the last request filled, with its tokens over the window, and `cache`, the prompt
   cache countdown. In the Codex footer: the displayed thread's `context` and `cache` (Claude's cache means nothing
   there).
-- **Codex** quota is read from the newest `~/.codex/sessions/**/rollout-*.jsonl` (the footer gets it from Codex's
-  own snapshot); the row is hidden when no rollout from the last 7 days is found.
+- **Codex** quota: the footer gets it from Codex's own snapshot and shares it in `codex-limits.json` (in
+  `%TEMP%/cache-statusline-cli/`, written when it changes). The terminal line and the band take the newer of that
+  file and the last quota record in the newest `~/.codex/sessions/**/rollout-*.jsonl`: a rollout is written only on
+  a turn, so on its own it lags while Codex sits on a fresh thread or the quota is used elsewhere. The row is hidden
+  when neither has anything.
 
 The desktop band shows the same data in two rows: on top the columns `folder`, `branch`, `context` and `cache`
 (the session's own figures sit here rather than beside the table: the band is narrower than a terminal, and there
