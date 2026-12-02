@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register, VcsDetectResult } from 'claude-code'
 
-import type { Part, Piece, Tone } from '../types'
+import type { Band, Cell, Part, Piece, QuotaTone, Tone, UsageRow, WindowTone } from '../types'
 
 type Ttl = '5m' | '1h'
 
@@ -11,21 +11,33 @@ type Line = {
   cacheAt: number | null
   cacheTtl: Ttl | null
   isCacheEmpty: boolean
-  // The groups as the last full refresh drew them; the cache part joins the
-  // Claude group on every tick.
+  // What the last full refresh found; the cache column is redrawn on every tick.
   workspace: Part[]
-  claude: Part[]
-  codexParts: Part[]
+  claude: UsageRow | null
+  codexRow: UsageRow | null
+  context: Cell | null
   drawnCache: string | null
   codex: CodexCache
+  // The Claude quota last written for the Codex footer, to skip unchanged writes.
+  sharedUsage: string | null
 }
+
+// Claude's quota for the Codex footer (codex/statusline-mcp.cjs): the same file
+// and shape cli/statusline.cjs leaves, so the footer has it from a desktop
+// session too, not only once a terminal session drew its status line.
+const SHARED_USAGE_DIR = 'cache-statusline-cli'
+const SHARED_USAGE_FILE = 'claude-limits.json'
+
+// A reset this close reads in yellow.
+const SOON_MS = 15 * 60_000
 
 type CodexWindow = { percent: number; resetsAt: number }
 type CodexSnapshot = { at: number; five: CodexWindow | null; week: CodexWindow | null }
 // The newest rollout file as last read: it is read again only when it changes.
 type CodexCache = { file: string | null; size: number; snapshot: CodexSnapshot | null }
 
-const partsAtom = atom({ plugin: 'cache-statusline', key: 'parts' } as const, [])
+const EMPTY_BAND: Band = { workspace: [], usage: [], context: null, cache: null }
+const bandAtom = atom({ plugin: 'cache-statusline', key: 'band' } as const, EMPTY_BAND)
 
 const TTL_MS: Record<Ttl, number> = { '5m': 5 * 60_000, '1h': 60 * 60_000 }
 const DAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
@@ -47,9 +59,44 @@ const TONE_COLOR: Record<Tone, Color> = {
   cooling: '#f1fa8c',
   cold: '#7dcfff',
   track: '#44475a',
+  // The cache gauge's last tenth (about to go cold); its other levels are q2..q10.
+  chill: '#8be9fd',
+  // Ten levels, one per gauge cell, yellow to red in even steps; the quota
+  // gauge uses all ten, the cache gauge q2..q10 and chill.
+  q1: '#ffe066',
+  q2: '#ffd257',
+  q3: '#ffc449',
+  q4: '#ffb644',
+  q5: '#ffa743',
+  q6: '#ff9342',
+  q7: '#ff7c3f',
+  q8: '#ff663d',
+  q9: '#ff503c',
+  q10: '#ff3b3b',
+  // Twenty levels for the band's 20-cell 5h/week gauges: q1..q10 interpolated
+  // evenly (w1 = q1, w20 = q10), so the colour moves with every cell.
+  w1: '#ffe066',
+  w2: '#ffd95f',
+  w3: '#ffd358',
+  w4: '#ffcc51',
+  w5: '#ffc54a',
+  w6: '#ffbf47',
+  w7: '#ffb845',
+  w8: '#ffb144',
+  w9: '#ffaa43',
+  w10: '#ffa243',
+  w11: '#ff9842',
+  w12: '#ff8e41',
+  w13: '#ff8340',
+  w14: '#ff793f',
+  w15: '#ff6e3e',
+  w16: '#ff643d',
+  w17: '#ff593c',
+  w18: '#ff4f3c',
+  w19: '#ff453b',
+  w20: '#ff3b3b',
 }
 const LABEL_COLOR: Color = '#6272a4'
-const DIVIDER_COLOR: Color = '#6272a4'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -59,7 +106,7 @@ function minutesLeft(ms: number): string {
   const mins = Math.max(0, Math.ceil(ms / 60_000))
   const h = Math.floor(mins / 60)
   const m = mins % 60
-  return h ? `${h}g${pad(m)}p` : `${m}p`
+  return h ? `${h}h${pad(m)}` : `${m}p`
 }
 
 // "47:05", or "1:00:00" from an hour up.
@@ -71,21 +118,61 @@ function clockLeft(ms: number): string {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
 }
 
-function usageTone(percent: number): Tone {
-  return percent >= 80 ? 'bad' : percent >= 50 ? 'warn' : 'ok'
+// Cells of the quota and the cache gauges. The band's 5h/week gauges are 20
+// cells (desktop only, to fill its width); ctx, the CLI and Codex keep 10.
+const QUOTA_CELLS = 10
+const WINDOW_CELLS = 20
+const BAR_CELLS = 10
+const LEVEL_TONES: QuotaTone[] = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
+const WINDOW_TONES: WindowTone[] = [
+  'w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10',
+  'w11', 'w12', 'w13', 'w14', 'w15', 'w16', 'w17', 'w18', 'w19', 'w20',
+]
+
+// 10 cells (10% each): cell n lights once the percent passes 10n − 5, so 66%
+// lights 7, 95% still 9, only 96–100% fills, up to 5% none.
+// 20 cells (5% each, the band's 5h/week): cell n lights once the percent
+// reaches 5n (floor), so 65–69% light 13, 70% 14, under 5% none, 100% full.
+function filledCells(percent: number, cells = QUOTA_CELLS): number {
+  if (cells === QUOTA_CELLS) return Math.min(cells, Math.max(0, Math.ceil((percent - 5) / 10)))
+  const step = 100 / cells
+  return Math.min(cells, Math.max(0, Math.floor(percent / step)))
 }
 
-const BAR_CELLS = 5
+// The lit cells and the percent take the colour of the current level; 0% none.
+function usageTone(percent: number): Tone {
+  const filled = filledCells(percent)
+  return (filled && LEVEL_TONES[filled - 1]) || 'ok'
+}
 
-// A short gauge before the number: filled cells in the usage tone, the rest dim.
-function usagePieces(percent: number): Piece[] {
-  const tone = usageTone(percent)
-  const filled = Math.min(BAR_CELLS, Math.max(0, Math.round((percent / 100) * BAR_CELLS)))
-  const pieces: Piece[] = []
-  if (filled > 0) pieces.push({ text: '▰'.repeat(filled), tone })
-  if (filled < BAR_CELLS) pieces.push({ text: '▱'.repeat(BAR_CELLS - filled), tone: 'track', tight: filled > 0 })
-  pieces.push({ text: `${percent}%`, tone })
-  return pieces
+// "74K", "1M": a token count in thousands, or millions from a million up.
+function tokensText(n: number): string {
+  if (n >= 1_000_000) return `${Math.round(n / 100_000) / 10}M`
+  return `${Math.round(n / 1000)}K`
+}
+
+function isResetSoon(at: number | null | undefined, now: number): boolean {
+  return typeof at === 'number' && isFinite(at) && at > now && at - now < SOON_MS
+}
+
+function parseTime(iso: string | undefined): number | null {
+  const at = iso ? Date.parse(iso) : NaN
+  return isFinite(at) ? at : null
+}
+
+// A short gauge (filled cells in the usage tone, the rest dim), the percent
+// and when the window resets, in yellow once the reset is near.
+// 10 cells: the colour of the 10-level scale. 20 cells: the colour of the last
+// lit cell (w1..w20), so the colour and the cells change at the same 5% steps.
+// No cell lit: the percent in white.
+function usageCell(percent: number, meta?: string, isSoon = false, cells = QUOTA_CELLS): Cell {
+  const filled = filledCells(percent, cells)
+  const tone: Tone =
+    cells === WINDOW_CELLS ? ((filled > 0 && WINDOW_TONES[filled - 1]) || 'ok') : usageTone(percent)
+  const gauge: Piece[] = []
+  if (filled > 0) gauge.push({ text: '▰'.repeat(filled), tone })
+  if (filled < cells) gauge.push({ text: '▱'.repeat(cells - filled), tone: 'track', tight: filled > 0 })
+  return { gauge, percent: { text: `${percent}%`, tone }, meta, isSoon }
 }
 
 function splitPath(p: string): string[] {
@@ -124,13 +211,17 @@ function fiveHourReset(iso: string | undefined, now: number): string | undefined
   return `còn ${minutesLeft(at - now)}`
 }
 
+// "CN 15h", "T2 14h": the hour alone, minutes dropped (band only; the CLI and
+// Codex footer keep "14h58"). The week column's header already says what resets.
+function weekLabel(at: number): string {
+  const d = new Date(at)
+  return `${DAYS[d.getDay()]} ${d.getHours()}h`
+}
+
 function weekReset(iso: string | undefined): string | undefined {
   if (!iso) return undefined
   const at = Date.parse(iso)
-  if (!isFinite(at)) return undefined
-  const d = new Date(at)
-  const minutes = d.getMinutes() ? pad(d.getMinutes()) : ''
-  return `reset ${DAYS[d.getDay()]} ${d.getHours()}h${minutes}`
+  return isFinite(at) ? weekLabel(at) : undefined
 }
 
 const CODEX_LOOKBACK_DAYS = 7
@@ -201,41 +292,61 @@ async function readCodex($: EngineInterface, cache: CodexCache, now: number): Pr
   return cache.snapshot
 }
 
-// Two columns shaped like Claude's 5h and week ones. A window whose reset has
-// passed since Codex last ran has started over, so it reads as 0%.
-function codexParts(snapshot: CodexSnapshot, now: number): Part[] {
-  const parts: Part[] = []
+// The Codex row of the usage table. A window whose reset has passed since
+// Codex last ran has started over, so it reads as 0%.
+function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
   const { five, week } = snapshot
-  if (five) {
-    const isLive = five.resetsAt > now
-    parts.push({
-      label: 'codex 5h',
-      meta: isLive ? `còn ${minutesLeft(five.resetsAt - now)}` : 'đã reset',
-      pieces: usagePieces(isLive ? Math.round(five.percent) : 0),
-    })
+  if (!five && !week) return null
+  const fiveLive = five !== null && five.resetsAt > now
+  const weekLive = week !== null && week.resetsAt > now
+  return {
+    label: 'codex',
+    five: five
+      ? usageCell(
+          fiveLive ? Math.round(five.percent) : 0,
+          fiveLive ? `còn ${minutesLeft(five.resetsAt - now)}` : 'đã reset',
+          isResetSoon(five.resetsAt, now),
+          WINDOW_CELLS,
+        )
+      : null,
+    week: week
+      ? usageCell(
+          weekLive ? Math.round(week.percent) : 0,
+          weekLive ? weekLabel(week.resetsAt) : 'đã reset',
+          isResetSoon(week.resetsAt, now),
+          WINDOW_CELLS,
+        )
+      : null,
   }
-  if (week) {
-    const isLive = week.resetsAt > now
-    parts.push({
-      label: 'codex week',
-      meta: isLive ? weekReset(new Date(week.resetsAt).toISOString()) : 'đã reset',
-      pieces: usagePieces(isLive ? Math.round(week.percent) : 0),
-    })
-  }
-  return parts
 }
+
+// The cache drains like the quota gauge fills: ten cells, one per tenth of the
+// lifetime left (6 minutes of 1h, 30 seconds of 5m), red right after a send,
+// stepping through the quota colours down to cyan in the last tenth; the clock
+// takes the same colour. Cold: an empty gauge and "cold".
+const CACHE_TONES: Tone[] = ['chill', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
+
+function cacheGauge(left: number, ttlMs: number): Piece[] {
+  const filled = Math.min(BAR_CELLS, Math.max(1, Math.ceil((left / ttlMs) * BAR_CELLS)))
+  const tone = CACHE_TONES[filled - 1] ?? 'chill'
+  const pieces: Piece[] = [{ text: '▰'.repeat(filled), tone }]
+  if (filled < BAR_CELLS) pieces.push({ text: '▱'.repeat(BAR_CELLS - filled), tone: 'track', tight: true })
+  pieces.push({ text: clockLeft(left), tone })
+  return pieces
+}
+
+const COLD_PIECES: Piece[] = [{ text: '▱'.repeat(BAR_CELLS), tone: 'track' }, { text: 'cold', tone: 'cold' }]
 
 function cachePart(line: Line, now: number): Part {
   if (line.cacheAt === null) return { label: 'cache', pieces: [{ text: '--', tone: 'muted' }] }
-  if (line.isCacheEmpty) return { label: 'cache', meta: 'không ghi', pieces: [{ text: 'cold', tone: 'cold' }] }
+  if (line.isCacheEmpty) return { label: 'cache', meta: 'không ghi', pieces: COLD_PIECES }
   // Lifetime unknown (provider did not report it): assume the shorter one and
   // mark it as approximate.
   const ttl = line.cacheTtl ?? '5m'
   const meta = line.cacheTtl ? ttl : `~${ttl}`
   const left = line.cacheAt + TTL_MS[ttl] - now
-  if (left <= 0) return { label: 'cache', meta, pieces: [{ text: 'cold', tone: 'cold' }] }
-  const tone: Tone = left < TTL_MS[ttl] / 6 ? 'cooling' : 'warm'
-  return { label: 'cache', meta, pieces: [{ text: 'warm', tone }, { text: clockLeft(left), tone: 'ok' }] }
+  if (left <= 0) return { label: 'cache', meta, pieces: COLD_PIECES }
+  return { label: 'cache', meta, pieces: cacheGauge(left, TTL_MS[ttl]) }
 }
 
 // Commits not yet pushed (↑) and not yet pulled (↓), against the branch's
@@ -267,7 +378,8 @@ async function workspaceParts($: EngineInterface): Promise<Part[]> {
 
   const folder = middleCut(folderLabel(cwd, copy?.root ?? null), FOLDER_MAX)
   const parts: Part[] = [{ label: 'folder', pieces: [{ text: folder, tone: 'folder' }] }]
-  if (!copy) return parts
+  // Says so outright, so a missing branch never reads as the band failing.
+  if (!copy) return [...parts, { label: 'branch', pieces: [{ text: 'không git', tone: 'muted' }] }]
 
   const branch = middleCut(copy.branch ?? copy.revision?.slice(0, 7) ?? '?', BRANCH_MAX)
   const branchPieces: Piece[] = [{ text: branch, tone: 'branch' }]
@@ -283,50 +395,88 @@ async function workspaceParts($: EngineInterface): Promise<Part[]> {
   return parts
 }
 
+type RateWindow = { percentUsed: number; resetsAt?: string } | undefined
+
+// Writes { at, rate_limits: { five_hour, seven_day } } (used_percentage,
+// resets_at in seconds) as cli/statusline.cjs does, through a temporary file so
+// a reader never meets it half written. Account-wide, so any session may write
+// it; a failure only leaves the Codex footer older.
+async function shareUsage($: EngineInterface, line: Line, now: number, five: RateWindow, week: RateWindow): Promise<void> {
+  const toWindow = (w: RateWindow) => {
+    if (!w) return undefined
+    const at = w.resetsAt ? Date.parse(w.resetsAt) : NaN
+    return { used_percentage: w.percentUsed, resets_at: isFinite(at) ? Math.floor(at / 1000) : undefined }
+  }
+  const limits = JSON.stringify({ five_hour: toWindow(five), seven_day: toWindow(week) })
+  if (limits === line.sharedUsage) return
+  try {
+    await writeShared($, SHARED_USAGE_FILE, `{"at":${now},"rate_limits":${limits}}`)
+    line.sharedUsage = limits
+  } catch {}
+}
+
+// %TEMP% with forward slashes, where cli/statusline.cjs keeps its files.
+async function tempRoot($: EngineInterface): Promise<string | null> {
+  const tmp = (await $.env.get('TEMP')) ?? (await $.env.get('TMP')) ?? (await $.env.get('TMPDIR'))
+  return tmp ? tmp.replace(/\\/g, '/').replace(/\/+$/, '') : null
+}
+
+async function writeShared($: EngineInterface, name: string, body: string): Promise<void> {
+  const root = await tempRoot($)
+  if (!root) return
+  const tmp = `${root}/${name}.cache-statusline-band`
+  await $.fs.write(tmp, body)
+  // rename creates the folder when no terminal session has made it yet.
+  await $.fs.rename(tmp, `${root}/${SHARED_USAGE_DIR}/${name}`)
+}
+
 async function refresh($: EngineInterface, line: Line): Promise<void> {
   const now = await $.clock.now()
   let workspace: Part[] = []
-  const parts: Part[] = []
+  let claude: UsageRow | null = null
+  let context: Cell | null = null
 
   try {
     workspace = await workspaceParts($)
   } catch {}
 
   try {
-    const { rateLimits } = await $.session.usage()
+    const usage = await $.session.usage()
+    const { rateLimits } = usage
+    // This session's context window: the share the last request filled, and
+    // its tokens over the window; none before the first response.
+    const ctx = usage.context
+    if (typeof ctx?.percent === 'number') {
+      context = usageCell(Math.round(ctx.percent), `${tokensText(ctx.tokens ?? 0)}/${tokensText(ctx.window)}`)
+    }
     const five = rateLimits.find(r => r.kind === 'five_hour')
     const week = rateLimits.find(r => r.kind === 'seven_day')
-    if (five) {
-      const pct = Math.round(five.percentUsed)
-      parts.push({ label: '5h', meta: fiveHourReset(five.resetsAt, now), pieces: usagePieces(pct) })
-    }
-    if (week) {
-      const pct = Math.round(week.percentUsed)
-      parts.push({ label: 'week', meta: weekReset(week.resetsAt), pieces: usagePieces(pct) })
+    if (five || week) {
+      await shareUsage($, line, now, five, week)
+      claude = {
+        label: 'claude',
+        five: five
+          ? usageCell(Math.round(five.percentUsed), fiveHourReset(five.resetsAt, now), isResetSoon(parseTime(five.resetsAt), now), WINDOW_CELLS)
+          : null,
+        week: week
+          ? usageCell(Math.round(week.percentUsed), weekReset(week.resetsAt), isResetSoon(parseTime(week.resetsAt), now), WINDOW_CELLS)
+          : null,
+      }
     }
   } catch {}
 
-  let codex: Part[] = []
+  let codex: UsageRow | null = null
   try {
     const snapshot = await readCodex($, line.codex, now)
-    if (snapshot) codex = codexParts(snapshot, now)
+    if (snapshot) codex = codexRow(snapshot, now)
   } catch {}
 
   line.workspace = workspace
-  line.claude = parts
-  line.codexParts = codex
+  line.claude = claude
+  line.codexRow = codex
+  line.context = context
   line.drawnCache = null
   await drawCache($, line)
-}
-
-// Each group after the first opens with a vertical rule.
-function joinGroups(groups: Part[][]): Part[] {
-  const out: Part[] = []
-  for (const group of groups) {
-    if (group.length === 0) continue
-    group.forEach((part, i) => out.push({ ...part, divider: i === 0 && out.length > 0 }))
-  }
-  return out
 }
 
 // The cache countdown moves every second while the rest of the band refreshes
@@ -336,7 +486,8 @@ async function drawCache($: EngineInterface, line: Line): Promise<void> {
   const key = JSON.stringify(cache)
   if (key === line.drawnCache) return
   line.drawnCache = key
-  await update($, partsAtom, () => joinGroups([line.workspace, [...line.claude, cache], line.codexParts]))
+  const usage = [line.claude, line.codexRow].filter((row): row is UsageRow => row !== null)
+  await update($, bandAtom, () => ({ workspace: line.workspace, usage, context: line.context, cache }))
 }
 
 export const register: Register = on => {
@@ -345,10 +496,12 @@ export const register: Register = on => {
     cacheTtl: null,
     isCacheEmpty: false,
     workspace: [],
-    claude: [],
-    codexParts: [],
+    claude: null,
+    codexRow: null,
+    context: null,
     drawnCache: null,
     codex: { file: null, size: 0, snapshot: null },
+    sharedUsage: null,
   }
   let cancelTicks: (() => void) | null = null
 
@@ -402,45 +555,116 @@ export const register: Register = on => {
     // A terminal session draws the same groups in its status line
     // (cli/statusline.cjs), together with the title and model.
     if (e.surface === 'terminal') return next(e)
-    // An earlier version stored parts in another shape; skip those until refreshed.
-    const parts = (await read($, partsAtom)).filter(p => Array.isArray(p?.pieces))
-    if (e.props.hasSurvey || parts.length === 0) return next(e)
+
+    const stored = await read($, bandAtom)
+    // An earlier version stored another shape; skip it until refreshed.
+    const band: Band = Array.isArray(stored?.usage) && Array.isArray(stored?.workspace) ? stored : EMPTY_BAND
+    const { workspace, usage, cache } = band
+    const context = band.context ?? null
+    if (e.props.hasSurvey || (workspace.length === 0 && usage.length === 0 && !cache)) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
 
+    const caption = (key: string, text: string) => (
+      <Text key={key} size="caption" color={LABEL_COLOR}>{text || ' '}</Text>
+    )
+    const pieceLine = (key: string, pieces: Piece[], isFirstBold = true) => (
+      <Text key={key} size="footnote" tabular>
+        {pieces.length === 0
+          ? ' '
+          : pieces.map((piece, j) => (
+              <Text
+                key={`q${j}`}
+                color={TONE_COLOR[piece.tone]}
+                weight={isFirstBold && j === 0 ? 'semibold' : 'regular'}
+              >
+                {j > 0 && !piece.tight ? ' ' : ''}
+                {piece.text}
+              </Text>
+            ))}
+      </Text>
+    )
+    const plainLine = (key: string, text: string, color: Color) => (
+      <Text key={key} size="footnote" tabular color={color}>{text || ' '}</Text>
+    )
+
+    const partColumn = (key: string, part: Part, grow = 0) => (
+      <Box key={key} flexDirection="column" flexGrow={grow}>
+        {caption('c', [part.label, part.meta].filter(Boolean).join(' · '))}
+        {pieceLine('v', part.pieces)}
+      </Box>
+    )
+    // One window (5h or week): gauge, percent right-aligned, then the reset.
+    const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null) => (
+      <Box key={key} flexDirection="row" columnGap="xs" flexShrink={0}>
+        <Box flexDirection="column">
+          {caption('c', header)}
+          {usage.map((row, k) => {
+            const cell = pick(row)
+            return cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted)
+          })}
+        </Box>
+        <Box flexDirection="column" alignItems="flex-end">
+          {caption('c', ' ')}
+          {usage.map((row, k) => {
+            const cell = pick(row)
+            return cell ? pieceLine(`p${k}`, [cell.percent]) : plainLine(`p${k}`, ' ', LABEL_COLOR)
+          })}
+        </Box>
+        <Box flexDirection="column">
+          {caption('c', ' ')}
+          {usage.map((row, k) => {
+            const cell = pick(row)
+            return plainLine(`m${k}`, cell?.meta ?? '', cell?.isSoon ? TONE_COLOR.warn : LABEL_COLOR)
+          })}
+        </Box>
+      </Box>
+    )
+
+    // This session's own figures join the workspace on the top row: ctx (the
+    // context window the last request filled) and the prompt cache. The band
+    // is narrower than a terminal, so beside the quota table they squeezed its
+    // columns until the resets wrapped. "--" where there is nothing yet.
+    const dash: Piece = { text: '--', tone: 'muted' }
+    const sessionColumn = (key: string, label: string, pieces: Piece[]) => (
+      <Box key={key} flexDirection="column" flexShrink={0} flexGrow={1}>
+        {caption('c', label)}
+        {pieceLine('v', pieces, false)}
+      </Box>
+    )
+    const ctxPieces: Piece[] = context
+      ? [...context.gauge, context.percent, ...(context.meta ? [{ text: context.meta, tone: 'muted' as const }] : [])]
+      : [dash]
+    const cacheLabel = cache ? [cache.label, cache.meta].filter(Boolean).join(' · ') : 'cache'
+    const cachePieces: Piece[] = cache && cache.pieces.length > 0 ? cache.pieces : [dash]
+
+    // Top row: folder, branch, ctx, cache. Under it the account's quota table,
+    // which keeps the whole width, so its gauges and resets never wrap. Only
+    // the top row grows its columns (flexGrow) to fill the band; the table
+    // stays compact so 5h and week sit side by side as in the terminal.
+    const topRow = (
+      <Box key="top" flexDirection="row" columnGap="lg">
+        {workspace.map((part, i) => partColumn(`w${i}`, part, 1))}
+        {sessionColumn('ctx', 'ctx', ctxPieces)}
+        {sessionColumn('cache', cacheLabel, cachePieces)}
+      </Box>
+    )
+    const table =
+      usage.length > 0 ? (
+        <Box key="table" flexDirection="row" columnGap="md">
+          <Box flexDirection="column" flexShrink={0}>
+            {caption('c', ' ')}
+            {usage.map((row, k) => plainLine(`l${k}`, row.label, LABEL_COLOR))}
+          </Box>
+          {windowColumns('five', '5h', row => row.five)}
+          {windowColumns('week', 'week', row => row.week)}
+        </Box>
+      ) : null
+
     return (
-      <Box flexDirection="row" flexWrap="wrap" columnGap="lg" rowGap="xs">
-        {parts.flatMap((part, i) => {
-          const column = (
-            <Box key={`p${i}`} flexDirection="column">
-              <Text size="caption" color={LABEL_COLOR}>
-                {[part.label, part.meta].filter(Boolean).join(' · ') || ' '}
-              </Text>
-              <Text size="footnote" tabular>
-                {part.pieces.map((piece, j) => (
-                  <Text
-                    key={`q${j}`}
-                    color={TONE_COLOR[piece.tone]}
-                    weight={j === 0 ? 'semibold' : 'regular'}
-                  >
-                    {j > 0 && !piece.tight ? ' ' : ''}
-                    {piece.text}
-                  </Text>
-                ))}
-              </Text>
-            </Box>
-          )
-          if (!part.divider) return [column]
-          // One rule glyph per row, sized like the row beside it, so the two
-          // read as a single vertical line.
-          const rule = (
-            <Box key={`d${i}`} flexDirection="column">
-              <Text size="caption" color={DIVIDER_COLOR}>│</Text>
-              <Text size="footnote" color={DIVIDER_COLOR}>│</Text>
-            </Box>
-          )
-          return [rule, column]
-        })}
+      <Box flexDirection="column" rowGap="xs">
+        {topRow}
+        {table}
       </Box>
     )
   })

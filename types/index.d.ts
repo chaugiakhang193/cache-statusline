@@ -1,14 +1,33 @@
-export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track'
+export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | QuotaTone | WindowTone
+
+// The gauges' ten levels, one per cell, yellow to red.
+export type QuotaTone = 'q1' | 'q2' | 'q3' | 'q4' | 'q5' | 'q6' | 'q7' | 'q8' | 'q9' | 'q10'
+
+// The band's 20-cell 5h/week gauges: twenty levels, one per cell, the ten
+// above interpolated evenly.
+export type WindowTone =
+  | 'w1' | 'w2' | 'w3' | 'w4' | 'w5' | 'w6' | 'w7' | 'w8' | 'w9' | 'w10'
+  | 'w11' | 'w12' | 'w13' | 'w14' | 'w15' | 'w16' | 'w17' | 'w18' | 'w19' | 'w20'
 
 // `tight` draws the piece right after the previous one, with no space between.
 export type Piece = { text: string; tone: Tone; tight?: boolean }
 
 // Drawn as two rows: `label · meta` small and dim on top, `pieces` below.
-// `divider` draws a vertical rule before the part, opening a new group.
-export type Part = { label?: string; meta?: string; pieces: Piece[]; divider?: boolean }
+export type Part = { label?: string; meta?: string; pieces: Piece[] }
+
+// One quota window in the usage table: gauge, percent (right-aligned), meta;
+// `isSoon` draws the meta in yellow (reset within 15 minutes).
+export type Cell = { gauge: Piece[]; percent: Piece; meta?: string; isSoon?: boolean }
+
+// One row of the usage table (Claude, Codex), columns 5h and week.
+export type UsageRow = { label: string; five: Cell | null; week: Cell | null }
+
+// The band: workspace columns and this session's (ctx, cache) on top; the
+// usage table under them.
+export type Band = { workspace: Part[]; usage: UsageRow[]; context: Cell | null; cache: Part | null }
 
 declare module 'claude-code' {
   interface PluginState {
-    'cache-statusline': { parts: Part[] }
+    'cache-statusline': { band: Band }
   }
 }

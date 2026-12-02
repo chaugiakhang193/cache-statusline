@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="336" viewBox="0 0 400 336" role="img">
+  <title>Cache 1h gauge from send to expiry, 6 minutes per cell</title>
+  <rect width="100%" height="100%" rx="8" fill="#282a36"/>
+  <g font-family="Cascadia Mono, Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+    <text x="18" y="30" xml:space="preserve"><tspan fill="#f8f8f2">       </tspan><tspan fill="#6272a4">cache 1h</tspan></text>
+    <text x="18" y="56" xml:space="preserve"><tspan fill="#6272a4">+0p    </tspan><tspan fill="#ff3b3b">▰▰▰▰▰▰▰▰▰▰</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff3b3b" font-weight="bold">60:00</tspan><tspan fill="#f8f8f2">   </tspan><tspan fill="#6272a4">vừa gửi</tspan></text>
+    <text x="18" y="82" xml:space="preserve"><tspan fill="#6272a4">+6p    </tspan><tspan fill="#ff503c">▰▰▰▰▰▰▰▰▰</tspan><tspan fill="#44475a">▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff503c" font-weight="bold">54:00</tspan><tspan fill="#f8f8f2">   </tspan><tspan fill="#6272a4">mỗi 6 phút mất 1 ô</tspan></text>
+    <text x="18" y="108" xml:space="preserve"><tspan fill="#6272a4">+12p   </tspan><tspan fill="#ff663d">▰▰▰▰▰▰▰▰</tspan><tspan fill="#44475a">▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff663d" font-weight="bold">48:00</tspan></text>
+    <text x="18" y="134" xml:space="preserve"><tspan fill="#6272a4">+18p   </tspan><tspan fill="#ff7c3f">▰▰▰▰▰▰▰</tspan><tspan fill="#44475a">▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff7c3f" font-weight="bold">42:00</tspan></text>
+    <text x="18" y="160" xml:space="preserve"><tspan fill="#6272a4">+24p   </tspan><tspan fill="#ff9342">▰▰▰▰▰▰</tspan><tspan fill="#44475a">▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff9342" font-weight="bold">36:00</tspan></text>
+    <text x="18" y="186" xml:space="preserve"><tspan fill="#6272a4">+30p   </tspan><tspan fill="#ffa743">▰▰▰▰▰</tspan><tspan fill="#44475a">▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ffa743" font-weight="bold">30:00</tspan></text>
+    <text x="18" y="212" xml:space="preserve"><tspan fill="#6272a4">+36p   </tspan><tspan fill="#ffb644">▰▰▰▰</tspan><tspan fill="#44475a">▱▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ffb644" font-weight="bold">24:00</tspan></text>
+    <text x="18" y="238" xml:space="preserve"><tspan fill="#6272a4">+42p   </tspan><tspan fill="#ffc449">▰▰▰</tspan><tspan fill="#44475a">▱▱▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ffc449" font-weight="bold">18:00</tspan></text>
+    <text x="18" y="264" xml:space="preserve"><tspan fill="#6272a4">+48p   </tspan><tspan fill="#ffd257">▰▰</tspan><tspan fill="#44475a">▱▱▱▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ffd257" font-weight="bold">12:00</tspan></text>
+    <text x="18" y="290" xml:space="preserve"><tspan fill="#6272a4">+54p   </tspan><tspan fill="#8be9fd">▰</tspan><tspan fill="#44475a">▱▱▱▱▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#8be9fd" font-weight="bold">06:00</tspan><tspan fill="#f8f8f2">   </tspan><tspan fill="#6272a4">6 phút cuối: xanh</tspan></text>
+    <text x="18" y="316" xml:space="preserve"><tspan fill="#6272a4">+60p   </tspan><tspan fill="#44475a">▱▱▱▱▱▱▱▱▱▱</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#7dcfff" font-weight="bold">cold</tspan><tspan fill="#f8f8f2">   </tspan><tspan fill="#6272a4">hết hạn</tspan></text>
+  </g>
+</svg>

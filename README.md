@@ -1,23 +1,121 @@
 # cache-statusline
 
-A Claude Code mod that draws a two-row band above the prompt, in three groups split by a vertical rule:
+Claude and Codex plan usage, the current session's context window and prompt-cache countdown, and the workspace,
+drawn in three places from one folder:
 
-- **Workspace:** folder (repository-relative), branch, changed-file count, commits ahead of / behind the upstream.
-- **Claude:** 5-hour and weekly plan usage with a 5-cell gauge and reset time; prompt-cache state (warm with a
-  per-second countdown, or cold), reset by each main-thread request.
-- **Codex:** 5-hour and weekly quota, read from the newest `~/.codex/sessions/**/rollout-*.jsonl`. The group is
-  hidden when no rollout from the last 7 days is found.
+| Piece | File | Where |
+|---|---|---|
+| Desktop band | `hooks/register.tsx` | Above the prompt in the Claude desktop app |
+| Terminal status line | `cli/statusline.cjs` | Under the prompt of a terminal `claude` session |
+| Codex footer | `codex/statusline-mcp.cjs` | The Codex CLI footer (Custom status line) |
+
+The terminal status line and the Codex footer look the same, three lines:
+
+```
+                                           │         5h                        week                    │ phiên này
+Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h   │ ctx   ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18  │ cache ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
+```
+
+- **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
+  (repository-relative), branch, changed-file count (`±n file` / `sạch`) and commits ahead of / behind the upstream
+  (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the `claude` and
+  `codex` rows, the header row stands alone above; both left parts are padded to one width so the rule and the
+  table line up.
+- **Middle:** the account's quota table under a header row (`5h`, `week`), one row per tool (`claude`, `codex`)
+  and one column per window: gauge, percent (right-aligned) and the reset (`còn 1h07` for the 5-hour window,
+  `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
+  because Claude and Codex reset at different times.
+- **Right, after a rule:** `phiên này`, what belongs to the session in front of you only. In Claude: `ctx`, the
+  share of the context window the last request filled, with its tokens over the window, and `cache`, the prompt
+  cache countdown. In the Codex footer: the displayed thread's `ctx` and `cache` (Claude's cache means nothing
+  there).
+- **Codex** quota is read from the newest `~/.codex/sessions/**/rollout-*.jsonl` (the footer gets it from Codex's
+  own snapshot); the row is hidden when no rollout from the last 7 days is found.
+
+The desktop band shows the same data in two rows: on top the columns `folder`, `branch`, `ctx` and `cache · 1h`
+(the session's own figures sit here rather than beside the table: the band is narrower than a terminal, and there
+they squeezed the table until the resets wrapped); under them the quota table with the whole width. To fill that
+width the band's `5h` and `week` gauges have 20 cells (see Gauges), and the weekly reset shows the hour alone
+(`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10 cells and the minutes.
 
 Labels are in Vietnamese and the colours follow the Dracula palette.
 
+## Gauges
+
+**Quota.** Each of the 10 cells is 10%, and cell n lights once the percent passes `10n − 5`:
+`ceil((percent − 5) / 10)` cells, so 66% lights seven, 95% still nine, and only 96–100% fills the bar; up to 5% lights
+none (the percent still shows). The lit cells and the percent share the colour of the current level, ten steps from
+yellow through orange to red:
+
+| Level | Percent | Colour |
+|---|---|---|
+| 1 | 6–15% | `#ffe066` |
+| 2 | 16–25% | `#ffd257` |
+| 3 | 26–35% | `#ffc449` |
+| 4 | 36–45% | `#ffb644` |
+| 5 | 46–55% | `#ffa743` |
+| 6 | 56–65% | `#ff9342` |
+| 7 | 66–75% | `#ff7c3f` |
+| 8 | 76–85% | `#ff663d` |
+| 9 | 86–95% | `#ff503c` |
+| 10 | 96–100% | `#ff3b3b` |
+
+At 0–5% no cell lights and the percent is white (`#f8f8f2`); empty cells are `#44475a`. The cache gauge keeps its
+own rule (below): it is a countdown, where an empty bar must mean cold and every cell lasts the same time.
+
+**Desktop band, 5h and week.** 20 cells of 5%, and cell n lights once the percent reaches `5n`:
+`floor(percent / 5)` cells, so 64% lights twelve, 65–69% thirteen, 70% fourteen, and 100% fills the bar; up to 4%
+lights none. Their colour has twenty levels, one per cell, the ten above interpolated evenly (level 1 = `#ffe066`,
+level 20 = `#ff3b3b`): the lit cells and the percent take the colour of the last lit cell, so colour and cells change
+together at every 5% step.
+
+`#ffe066 #ffd95f #ffd358 #ffcc51 #ffc54a #ffbf47 #ffb845 #ffb144 #ffaa43 #ffa243`
+`#ff9842 #ff8e41 #ff8340 #ff793f #ff6e3e #ff643d #ff593c #ff4f3c #ff453b #ff3b3b`
+
+![Quota gauge at each level, 10% per cell](docs/quota-levels.svg)
+
+**Context.** The same 10-cell gauge, rule and colours as the quota, for the share of the context window the last
+request filled, then its tokens over the window (`74K/200K`); `--` before the first response.
+
+**Cache.** A 10-cell gauge that drains one cell per tenth of the lifetime left (6 minutes of 1h, 30 seconds of 5m), with a
+`mm:ss` countdown in the same colour: red right after a send, stepping down through the quota colours, cyan in the
+last tenth. The lifetime follows the clock: `1h`, `5m`, or `~5m` when the reply did not say which one it wrote.
+
+| Cells | Left of 1h | Left of 5m | Colour |
+|---|---|---|---|
+| 10 | 60:00 → 54:01 | 5:00 → 4:31 | `#ff3b3b` |
+| 9 | 54:00 → 48:01 | 4:30 → 4:01 | `#ff503c` |
+| 8 | 48:00 → 42:01 | 4:00 → 3:31 | `#ff663d` |
+| 7 | 42:00 → 36:01 | 3:30 → 3:01 | `#ff7c3f` |
+| 6 | 36:00 → 30:01 | 3:00 → 2:31 | `#ff9342` |
+| 5 | 30:00 → 24:01 | 2:30 → 2:01 | `#ffa743` |
+| 4 | 24:00 → 18:01 | 2:00 → 1:31 | `#ffb644` |
+| 3 | 18:00 → 12:01 | 1:30 → 1:01 | `#ffc449` |
+| 2 | 12:00 → 6:01 | 1:00 → 0:31 | `#ffd257` |
+| 1 | 6:00 → 0:01 | 0:30 → 0:01 | `#8be9fd` |
+
+![Cache 1h gauge from a send until it goes cold](docs/cache-timeline.svg)
+
+Expired: `▱▱▱▱▱▱▱▱▱▱ cold` (`cold` in bold `#7dcfff`); a request that wrote no cache shows `▱▱▱▱▱▱▱▱▱▱ cold không ghi`; no
+request yet: `cache --`. Every main-thread request, a cache read included, starts the countdown over. The
+column uses no emoji: terminals disagree on their width, which would shift the table.
+
+The colours are the tones `q1`…`q10` in each file's palette (the cache uses `q2`…`q10` and `chill` for its last
+tenth); `filledCells` / `usageTone` draw the quota and context, `cacheGauge` the cache.
+
 ## Terminal status line
 
-`cli/statusline.cjs` draws the same three groups as a status line for terminal sessions, under a row with the
-session title (the session name, else the last `custom-title` record in the transcript, else the first prompt) and
-the model with its effort. The band itself is not drawn in a terminal, so the two never show together.
+`cli/statusline.cjs` draws the three lines above for terminal sessions. The title is the session name, else the
+last `custom-title` record in the transcript, else the first prompt; the effort comes from `effort` in the JSON
+Claude Code pipes in. The band itself is not drawn in a terminal, so the two never show together.
 The cache countdown is read from the transcript: the send time of the last main-thread request and the lifetime
-it wrote. Git, the Codex rollout and the title are recomputed every 30 s and kept in
+it wrote. The context comes from `context_window` in the JSON Claude Code pipes in (`used_percentage`,
+`total_input_tokens`, `context_window_size`). Git, the Codex rollout and the title are recomputed every 30 s and kept in
 `%TEMP%/cache-statusline-cli/<session>.json`, so a once-a-second run only redraws the countdown.
+
+Each run also leaves Claude's quota in `%TEMP%/cache-statusline-cli/claude-limits.json` (the desktop band writes it
+too), which is where the Codex footer reads its `claude` row.
 
 In `~/.claude/settings.json`:
 
@@ -33,16 +131,42 @@ In `~/.claude/settings.json`:
 ## Codex footer
 
 `codex/statusline-mcp.cjs` is a stdio MCP server that the Codex CLI polls for its footer (the experimental
-**Custom status line**): one row with the thread name, model and effort, folder and branch, the Codex quota from
-Codex's own snapshot, and Claude's quota from the file the terminal status line leaves in
-`%TEMP%/cache-statusline-cli/claude-limits.json`.
+**Custom status line**) and draws the three lines above: the Codex quota from Codex's own snapshot, Claude's quota
+from the file the terminal status line and the desktop band leave in `%TEMP%/cache-statusline-cli/`, and the
+thread's context and cache from its rollout (`rollout-<time>-<thread id>.jsonl`, the last `token_count` record,
+re-read only when the file grows): `ctx` is `last_token_usage.total_tokens` over `model_context_window`, and the
+cache counts 30 minutes from that record's `timestamp` (the end of the last response), on the same 10-cell gauge
+as Claude's, so one cell per 3 minutes. A thread with no turn yet has no rollout and shows `--`.
+A wide footer can put the lines side by side; a narrow one wraps them and keeps the columns.
+
+- **Effort:** the snapshot has no documented effort field, so the footer looks for a key named like
+  `reasoning`/`effort` holding a known level, and otherwise takes `model_reasoning_effort` from
+  `~/.codex/config.toml`. Without that line in the config no `(effort)` shows.
+- **Debug:** the last snapshot Codex sent is written to `%TEMP%/cache-statusline-cli/codex-state.json` at most every
+  10 s, to check which fields it carries.
+- Codex trims spaces inside text, so columns are built from nested rows whose `gap` is the space needed; the server
+  must answer each read within a second, so git runs in the background and is reused for 30 s.
 
 ```
 codex mcp add cache-statusline -- node <path>/codex/statusline-mcp.cjs
 ```
 
 Then in Codex: turn on Custom status line in `/experimental`, restart, start a new conversation, and pick
-cache-statusline under `/statusline` → Choose a status line provider.
+cache-statusline under `/statusline` → Choose a status line provider. The same in `~/.codex/config.toml`:
+
+```toml
+model_reasoning_effort = "high"
+
+[tui]
+status_line_provider = { server = "cache-statusline", tool = "statusline" }
+
+[features]
+tui_extensions_statusline = true
+
+[mcp_servers.cache-statusline]
+command = "node"
+args = ["<path>/codex/statusline-mcp.cjs"]
+```
 
 ## Set up on another machine
 
@@ -51,30 +175,32 @@ repository at `~/.claude/mods/cache-statusline` rather than installing it from t
 install lives in a versioned cache folder, which the two scripts below would have to point into).
 
 1. **Check the tools.** `node --version` (any current LTS; checked with 24), `git --version`, `claude --version`
-   (the status line's `refreshInterval` needs a recent build; checked with 2.1.329), `codex --version` (the custom
-   footer needs a build with the Custom status line experiment; checked with 0.171.0-alpha.13.2, absent from
-   0.160.0).
+   (the status line's `refreshInterval` needs a recent build; checked with 2.1.334), `codex --version` (the custom
+   footer needs a build with the Custom status line experiment; checked with 0.172.0, absent from 0.160.0).
 2. **Get the folder.** `git clone https://github.com/chaugiakhang193/cache-statusline.git ~/.claude/mods/cache-statusline`
    (private: needs GitHub access on that machine), or copy the folder over. Below, `<dir>` is its absolute path
    with forward slashes, e.g. `C:/Users/<you>/.claude/mods/cache-statusline`.
 3. **Desktop band.** In `~/.claude/settings.json`, add to the `env` block:
    `"CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/mods/cache-statusline"`. Open a new session in the desktop app; the band
-   sits above the prompt. `claude plugin validate <dir>` should pass.
+   sits above the prompt. `claude plugin validate <dir>` should pass; run it with the desktop app's own binary
+   (`%APPDATA%\Claude\claude-code\<version>\...\claude.exe` on Windows), since an older `claude` on the PATH may lack
+   types the band uses.
 4. **Terminal status line.** In the same file, set (replacing any `statusLine` already there):
    ```json
    "statusLine": { "type": "command", "command": "node \"<dir>/cli/statusline.cjs\"", "padding": 0, "refreshInterval": 1 }
    ```
-   Smoke test (PowerShell or bash): `'{}' | node <dir>/cli/statusline.cjs` prints the folder, a `claude` line
-   with `cache --`, and the `codex` line once Codex has run on that machine. Then run `claude` in
-   a terminal: three lines under the prompt (title · model · branch, then `claude`, then `codex`) and no band above
-   it. The title row fills in after the first prompt.
+   Smoke test (PowerShell or bash): `'{}' | node <dir>/cli/statusline.cjs` prints a `│` line with the `claude`
+   row and `cache --`, the folder on the second line, and the `codex` row once Codex has run on that machine. Then
+   run `claude` in a terminal: the three lines shown at the top under the prompt and no band above it. The title fills
+   in after the first prompt.
 5. **Codex footer.** Register the server, then pick it in the TUI:
    ```
    codex mcp add cache-statusline -- node <dir>/codex/statusline-mcp.cjs
    ```
    In Codex: `/experimental` → turn on Custom status line → quit and reopen → start a conversation →
    `/statusline` → Choose a status line provider → cache-statusline. If the footer falls back to the built-in one,
-   F2 shows why. Claude's quota on that footer appears once a terminal `claude` session has drawn its status line.
+   F2 shows why. Claude's quota on that footer appears once a `claude` session (terminal or desktop) has drawn.
+   Add `model_reasoning_effort` to `~/.codex/config.toml` for the `(effort)` after the model.
    Without the experiment, the built-in footer can still be ordered alike in `~/.codex/config.toml`:
    `[tui] status_line = ["thread-name", "current-dir", "git-branch", "five-hour-limit", "weekly-limit", "run-state"]`.
 

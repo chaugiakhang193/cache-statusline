@@ -3,9 +3,15 @@
 // newline-delimited JSON-RPC. Codex reads the advertised `ui://` resource about
 // once a second, passing the displayed thread's snapshot in
 // `params._meta["com.openai/codex-statusline-state"]`, and draws the returned
-// UI tree as one row:
+// UI tree as up to three lines:
 //
-//   title · model (effort) │ folder branch ±n ↑k │ codex 5h … week … │ claude 5h … week …
+//   title · model (effort) │        5h …        week …   │ phiên này
+//   folder branch ±n ↑k    │ claude ▰▰▰▰▰▰▰▱▱▱ … ▰▰▰▱▱▱▱▱▱▱ … │ ctx   ▰▱▱▱▱▱▱▱▱▱ 4%
+//                          │ codex  ▰▰▱▱▱▱▱▱▱▱ … ▰▱▱▱▱▱▱▱▱▱ … │ cache ▰▰▰▰▰▰▰▰▱▱ 24:10
+//
+// The quota table is the account's (both tools); the "phiên này" block is the
+// displayed Codex thread's own: its context window and prompt cache, both read
+// from its rollout.
 //
 // Each read must answer within a second, so git runs in the background and its
 // result is reused for GIT_MS. Claude's quota comes from the file the terminal
@@ -27,12 +33,22 @@ const TOOL = {
 }
 
 const GIT_MS = 30_000
-const BAR_CELLS = 5
-const TITLE_MAX = 60
+// Cells of the quota and context gauges.
+const QUOTA_CELLS = 10
+// The thread name sits beside the table's first line, so it stays short.
+const TITLE_MAX = 24
 const FOLDER_MAX = 22
 const BRANCH_MAX = 20
 const DAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 const CLAUDE_LIMITS_FILE = path.join(os.tmpdir(), 'cache-statusline-cli', 'claude-limits.json')
+const SESSIONS_DIR = path.join(os.homedir(), '.codex', 'sessions')
+const ROLLOUT_LOOKBACK_DAYS = 7
+const ROLLOUT_TAIL_BYTES = 512 * 1024
+// How long Codex keeps a thread's prompt cache, counted like Claude's from the
+// last request: 30 minutes, so one gauge cell per 3 minutes.
+const CODEX_CACHE_MS = 30 * 60_000
+// A reset this close reads in yellow.
+const SOON_MS = 15 * 60_000
 
 // Dracula palette, the same tones as the desktop band and terminal status line.
 const TONE = {
@@ -49,6 +65,21 @@ const TONE = {
   bad: '#ff5555',
   track: '#44475a',
   label: '#6272a4',
+  cold: '#7dcfff',
+  // The cache gauge's last tenth (about to go cold); its other levels are q2..q10.
+  chill: '#8be9fd',
+  // Ten levels, one per gauge cell, yellow to red in even steps, for the quota
+  // and context gauges.
+  q1: '#ffe066',
+  q2: '#ffd257',
+  q3: '#ffc449',
+  q4: '#ffb644',
+  q5: '#ffa743',
+  q6: '#ff9342',
+  q7: '#ff7c3f',
+  q8: '#ff663d',
+  q9: '#ff503c',
+  q10: '#ff3b3b',
 }
 
 // ---------- formatting ----------
@@ -61,13 +92,15 @@ function minutesLeft(ms) {
   const mins = Math.max(0, Math.ceil(ms / 60_000))
   const h = Math.floor(mins / 60)
   const m = mins % 60
-  return h ? `${h}g${pad2(m)}p` : `${m}p`
+  return h ? `${h}h${pad2(m)}` : `${m}p`
 }
 
+// "CN 15h", "T2 14h58": the week label beside it already says what resets, as
+// on the desktop band; it keeps the table's first line inside the footer.
 function weekReset(atMs) {
   const d = new Date(atMs)
   const minutes = d.getMinutes() ? pad2(d.getMinutes()) : ''
-  return `reset ${DAYS[d.getDay()]} ${d.getHours()}h${minutes}`
+  return `${DAYS[d.getDay()]} ${d.getHours()}h${minutes}`
 }
 
 function cut(text, max, isMiddle) {
@@ -88,33 +121,131 @@ function text(content, color, isBold) {
 }
 
 const dim = content => text(content, TONE.label)
-const RULE = dim(' │ ')
-const DOT = dim(' · ')
+const RULE = dim('│')
+const DOT = dim('·')
 
-function usageTone(percent) {
-  return percent >= 80 ? TONE.bad : percent >= 50 ? TONE.warn : TONE.ok
+// Codex trims the spaces at both ends of every text leaf, so spacing between
+// items comes from a row's `gap` (terminal columns), never from the text.
+function row(gap, children) {
+  return { type: 'row', props: { gap, wrap: 'nowrap' }, children: children.filter(Boolean) }
 }
 
-// "5h ▰▰▱▱▱ 38% còn 2g10p"
-function quota(label, percent, meta) {
-  const tone = usageTone(percent)
-  const filled = Math.min(BAR_CELLS, Math.max(0, Math.round((percent / 100) * BAR_CELLS)))
-  return [
-    dim(`${label} `),
-    text('▰'.repeat(filled), tone),
-    text('▱'.repeat(BAR_CELLS - filled), TONE.track),
-    text(` ${percent}%`, tone),
-    dim(` ${meta}`),
-  ]
+const LEVEL_TONES = [TONE.q1, TONE.q2, TONE.q3, TONE.q4, TONE.q5, TONE.q6, TONE.q7, TONE.q8, TONE.q9, TONE.q10]
+
+// Each cell is 10%; cell n lights once the percent passes 10n − 5, so 66%
+// lights 7, 95% still 9 and only 96–100% fills the bar. Up to 5% lights none.
+function filledCells(percent) {
+  return Math.min(QUOTA_CELLS, Math.max(0, Math.ceil((percent - 5) / 10)))
+}
+
+// The lit cells and the percent take the colour of the current level; 0% none.
+function usageTone(percent) {
+  const filled = filledCells(percent)
+  return filled ? LEVEL_TONES[filled - 1] : TONE.ok
 }
 
 // A window whose reset has passed since its figures were taken has started
-// over, so it reads as 0%.
-function windowParts(label, usedPercent, resetsAtMs, now, describe) {
-  if (typeof usedPercent !== 'number') return []
+// over, so it reads as 0%. { percent, meta, isSoon }, or null when the window
+// is unknown; `isSoon`: the reset is under SOON_MS away.
+function windowData(usedPercent, resetsAtMs, now, describe) {
+  if (typeof usedPercent !== 'number') return null
   const isLive = !resetsAtMs || resetsAtMs > now
   const meta = !isLive ? 'đã reset' : resetsAtMs ? describe(resetsAtMs) : ''
-  return quota(label, isLive ? Math.round(usedPercent) : 0, meta)
+  const isSoon = Boolean(resetsAtMs) && isLive && resetsAtMs - now < SOON_MS
+  return { percent: isLive ? Math.round(usedPercent) : 0, meta, isSoon }
+}
+
+// ---------- table ----------
+
+// Terminal columns of a leaf: Vietnamese letters and ▰▱│· take one column,
+// an emoji (🔥) two.
+function width(content) {
+  return [...content].reduce((sum, ch) => sum + (ch.codePointAt(0) >= 0x1f000 ? 2 : 1), 0)
+}
+
+const cell = (node, content) => ({ node, content })
+
+// One quota row's cells in column order: name, then per window gauge, percent,
+// reset; null where there is nothing to draw. The window names sit in the
+// header row.
+function quotaCells(name, five, week) {
+  const cells = [cell(dim(name), name)]
+  for (const w of [five, week]) {
+    if (!w) {
+      cells.push(cell(dim('–'), '–'), null, null)
+      continue
+    }
+    const tone = usageTone(w.percent)
+    const filled = filledCells(w.percent)
+    const gauge = row(0, [
+      filled > 0 ? text('▰'.repeat(filled), tone) : null,
+      filled < QUOTA_CELLS ? text('▱'.repeat(QUOTA_CELLS - filled), TONE.track) : null,
+    ])
+    cells.push(cell(gauge, '▰'.repeat(QUOTA_CELLS)), cell(text(`${w.percent}%`, tone), `${w.percent}%`))
+    cells.push(w.meta ? cell(text(w.meta, w.isSoon ? TONE.warn : TONE.label), w.meta) : null)
+  }
+  return cells
+}
+
+const RULE_CELL = cell(RULE, '│')
+
+// The header row: window names over their gauges, "phiên này" over the
+// session block (a spanning cell, left out of the column widths). The resets
+// stay on each row, Claude and Codex reset apart.
+function headerCells() {
+  const session = { ...cell(dim('phiên này'), 'phiên này'), span: true }
+  return [null, cell(dim('5h'), '5h'), null, null, cell(dim('week'), 'week'), null, null, RULE_CELL, session]
+}
+
+// Spaces after each column, and the columns aligned right (the percents).
+// Columns: name, 5h gauge/percent/reset, week gauge/percent/reset, rule, then
+// the session block's label, gauge, value.
+const COL_AFTER = [2, 1, 1, 3, 1, 1, 3, 1, 1, 1, 0]
+const ALIGN_RIGHT = new Set([2, 5])
+
+// Lines the quota rows up as a table. Codex has no column element and trims
+// spaces inside leaves, so each node is followed by exactly the spaces that
+// bring the next one to its column: nested rows, whose gap is the space after
+// their first child. Returns per row { items: [{ node, after }], lead, end },
+// `lead` being where the first node starts (the header row starts past the
+// name column), `end` where the last one stops, and the table's width.
+function layoutTable(rows) {
+  const widths = COL_AFTER.map((_, c) => Math.max(0, ...rows.map(r => (r[c] && !r[c].span ? width(r[c].content) : 0))))
+  // Where the last column with anything in it stops: empty trailing columns
+  // (no cache file yet) leave no gap behind.
+  let tableWidth = 0
+  widths.reduce((x, w, c) => {
+    if (w > 0) tableWidth = x + w
+    return x + w + COL_AFTER[c]
+  }, 0)
+  const laid = rows.map(cells => {
+    const items = []
+    let x = 0
+    let end = 0
+    let lead = 0
+    cells.forEach((c, i) => {
+      if (c) {
+        const w = width(c.content)
+        const start = x + (ALIGN_RIGHT.has(i) ? widths[i] - w : 0)
+        if (items.length) items[items.length - 1].after = start - end
+        else lead = start
+        items.push({ node: c.node, after: 0 })
+        end = start + w
+      }
+      x += widths[i] + COL_AFTER[i]
+    })
+    return { items, lead, end }
+  })
+  return { laid, tableWidth }
+}
+
+// Joins the items into one line as a balanced tree of two-child rows, the gap
+// of each row being the space after the last item of its left half; balanced
+// keeps the tree well under Codex's depth limit of 16.
+function chain(items) {
+  if (items.length === 1) return items[0].node
+  const mid = Math.ceil(items.length / 2)
+  return row(items[mid - 1].after, [chain(items.slice(0, mid)), chain(items.slice(mid))])
 }
 
 // ---------- git (background) ----------
@@ -187,63 +318,262 @@ function gitInfo(cwd, now) {
   return entry.info
 }
 
-function workspaceParts(info) {
+function workspacePart(info) {
   const parts = [text(info.folder, TONE.folder, true)]
-  if (!info.branch) return parts
-  parts.push(text(` ${info.branch}`, TONE.branch))
-  if (typeof info.changes === 'number') {
-    parts.push(info.changes > 0 ? text(` ±${info.changes} file`, TONE.changes) : text(' sạch', TONE.clean))
+  if (info.branch) {
+    parts.push(text(info.branch, TONE.branch))
+    if (typeof info.changes === 'number') {
+      parts.push(info.changes > 0 ? text(`±${info.changes} file`, TONE.changes) : text('sạch', TONE.clean))
+    }
+    if (info.hasUpstream === false) parts.push(dim('chưa có upstream'))
+    if (info.hasUpstream) {
+      if (!info.ahead && !info.behind) parts.push(text('= remote', TONE.clean))
+      if (info.ahead) parts.push(text(`↑${info.ahead} chưa push`, TONE.ahead))
+      if (info.behind) parts.push(text(`↓${info.behind}`, TONE.behind))
+    }
   }
-  if (info.hasUpstream === false) parts.push(dim(' chưa có upstream'))
-  if (info.hasUpstream) {
-    if (!info.ahead && !info.behind) parts.push(text(' = remote', TONE.clean))
-    if (info.ahead) parts.push(text(` ↑${info.ahead} chưa push`, TONE.ahead))
-    if (info.behind) parts.push(text(` ↓${info.behind}`, TONE.behind))
-  }
-  return parts
+  // Read and found no repository (`root` stays undefined until the first read):
+  // says so outright, so a missing branch never reads as the footer failing.
+  if (info.root === null) parts.push(dim('không git'))
+  return row(1, parts)
 }
 
 // ---------- quotas ----------
 
-function codexParts(account, now) {
+const fiveMeta = now => at => `còn ${minutesLeft(at - now)}`
+
+// Codex's own quota, as the snapshot hands it; cells, or null.
+function codexCells(account, now) {
   const limits = account?.rate_limits ?? []
   const own = limits.find(l => l.limit_id === 'codex') ?? limits[0]
-  if (!own) return []
+  if (!own) return null
   const five = own.primary_limit
   const week = own.secondary_limit
-  const parts = [
-    ...windowParts('5h', five?.used_percent, five?.resets_at && five.resets_at * 1000, now, at => `còn ${minutesLeft(at - now)}`),
-  ]
-  const weekParts = windowParts('week', week?.used_percent, week?.resets_at && week.resets_at * 1000, now, weekReset)
-  if (parts.length && weekParts.length) parts.push(dim('   '))
-  parts.push(...weekParts)
-  return parts
+  const f = windowData(five?.used_percent, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now))
+  const w = windowData(week?.used_percent, week?.resets_at && week.resets_at * 1000, now, weekReset)
+  return f || w ? quotaCells('codex', f, w) : null
 }
 
-function claudeParts(now) {
+// Claude's quota from the file a Claude session left; cells, or null.
+function claudeCells(now) {
   let saved
   try {
     saved = JSON.parse(fs.readFileSync(CLAUDE_LIMITS_FILE, 'utf8'))
   } catch {
-    return []
+    return null
   }
   const five = saved?.rate_limits?.five_hour
   const week = saved?.rate_limits?.seven_day
-  const parts = [
-    ...windowParts('5h', five?.used_percentage, five?.resets_at && five.resets_at * 1000, now, at => `còn ${minutesLeft(at - now)}`),
+  const f = windowData(five?.used_percentage, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now))
+  const w = windowData(week?.used_percentage, week?.resets_at && week.resets_at * 1000, now, weekReset)
+  return f || w ? quotaCells('claude', f, w) : null
+}
+
+// ---------- context ----------
+
+// The rollout of a thread: rollout-<time>-<thread id>.jsonl under
+// sessions/YYYY/MM/DD. A thread with no turn yet has none. Found paths are
+// kept, since the thread's file never moves.
+const rolloutPaths = new Map()
+
+function findRollout(threadId, now) {
+  const known = rolloutPaths.get(threadId)
+  if (known) return known
+  const suffix = `-${threadId}.jsonl`
+  for (let offset = 0; offset < ROLLOUT_LOOKBACK_DAYS; offset++) {
+    const day = new Date(now - offset * 86_400_000)
+    const dir = path.join(SESSIONS_DIR, String(day.getFullYear()), pad2(day.getMonth() + 1), pad2(day.getDate()))
+    let names
+    try {
+      names = fs.readdirSync(dir)
+    } catch {
+      continue
+    }
+    const name = names.find(n => n.startsWith('rollout-') && n.endsWith(suffix))
+    if (name) {
+      const file = path.join(dir, name)
+      rolloutPaths.set(threadId, file)
+      return file
+    }
+  }
+  return null
+}
+
+// The last token_count record's figures: tokens the last turn took (input,
+// cached included, plus output) over the model's window, and when it came
+// (the end of the last response, where the cache countdown starts).
+function lastContext(text) {
+  const lines = text.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"token_count"') || !lines[i].includes('model_context_window')) continue
+    try {
+      const record = JSON.parse(lines[i])
+      const info = record?.payload?.info
+      const tokens = info?.last_token_usage?.total_tokens
+      const window = info?.model_context_window
+      const at = Date.parse(record?.timestamp)
+      if (typeof tokens === 'number' && typeof window === 'number' && window > 0) return { tokens, window, at }
+    } catch {}
+  }
+  return null
+}
+
+// The thread's context, re-read only when its rollout grew; null when the
+// thread has no rollout or no token record yet.
+let contextCache = { file: null, size: -1, value: null }
+
+function threadContext(threadId, now) {
+  if (!threadId) return null
+  const file = findRollout(threadId, now)
+  if (!file) return null
+  let size
+  try {
+    size = fs.statSync(file).size
+  } catch {
+    return null
+  }
+  if (contextCache.file === file && contextCache.size === size) return contextCache.value
+  let value = null
+  try {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const length = Math.min(size, ROLLOUT_TAIL_BYTES)
+      const buf = Buffer.alloc(length)
+      fs.readSync(fd, buf, 0, length, size - length)
+      value = lastContext(buf.toString('utf8'))
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {}
+  contextCache = { file, size, value }
+  return value
+}
+
+// "47:05", or "1:00:00" from an hour up.
+function clockLeft(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  return h ? `${h}:${pad2(m)}:${pad2(sec)}` : `${m}:${pad2(sec)}`
+}
+
+// The cache drains like Claude's: ten cells, one per tenth of the 30 minutes
+// left, red right after a response, down through the quota colours to cyan in
+// the last tenth; the clock takes the same colour. Cold: an empty gauge.
+const CACHE_TONES = [TONE.chill, TONE.q2, TONE.q3, TONE.q4, TONE.q5, TONE.q6, TONE.q7, TONE.q8, TONE.q9, TONE.q10]
+
+function cacheCells(at, now) {
+  const left = Number.isFinite(at) ? at + CODEX_CACHE_MS - now : 0
+  if (left <= 0) {
+    return [cell(text('▱'.repeat(QUOTA_CELLS), TONE.track), '▱'.repeat(QUOTA_CELLS)), cell(text('cold', TONE.cold, true), 'cold')]
+  }
+  const filled = Math.min(QUOTA_CELLS, Math.max(1, Math.ceil((left / CODEX_CACHE_MS) * QUOTA_CELLS)))
+  const tone = CACHE_TONES[filled - 1]
+  const gauge = row(0, [
+    text('▰'.repeat(filled), tone),
+    filled < QUOTA_CELLS ? text('▱'.repeat(QUOTA_CELLS - filled), TONE.track) : null,
+  ])
+  const clock = clockLeft(left)
+  return [cell(gauge, '▰'.repeat(QUOTA_CELLS)), cell(text(clock, tone, true), clock)]
+}
+
+// The session block's two lines: "ctx ▰▱▱▱▱▱▱▱▱▱ 4%" and "cache ▰▰▰▰▰▰▰▰▱▱ 24:10";
+// "--" before the thread's first turn.
+function sessionLines(ctx, now) {
+  const label = name => cell(dim(name), name)
+  if (!ctx) return [[label('ctx'), label('--'), null], [label('cache'), label('--'), null]]
+  const percent = Math.round((ctx.tokens / ctx.window) * 100)
+  const tone = usageTone(percent)
+  const filled = filledCells(percent)
+  const gauge = row(0, [
+    filled > 0 ? text('▰'.repeat(filled), tone) : null,
+    filled < QUOTA_CELLS ? text('▱'.repeat(QUOTA_CELLS - filled), TONE.track) : null,
+  ])
+  return [
+    [label('ctx'), cell(gauge, '▰'.repeat(QUOTA_CELLS)), cell(text(`${percent}%`, tone), `${percent}%`)],
+    [label('cache'), ...cacheCells(ctx.at, now)],
   ]
-  const weekParts = windowParts('week', week?.used_percentage, week?.resets_at && week.resets_at * 1000, now, weekReset)
-  if (parts.length && weekParts.length) parts.push(dim('   '))
-  parts.push(...weekParts)
-  return parts
+}
+
+// ---------- effort ----------
+
+const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+const EFFORT_KEY = /reasoning|effort/i
+
+// The thread's reasoning effort as the snapshot carries it: the first string
+// under a key named like reasoning/effort that is a known level, searched a few
+// levels deep since the field's place in the snapshot is not documented.
+function snapshotEffort(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 4) return null
+  for (const [key, value] of Object.entries(node)) {
+    if (EFFORT_KEY.test(key) && typeof value === 'string' && EFFORTS.has(value.toLowerCase())) return value
+    if (EFFORT_KEY.test(key) && value && typeof value.level === 'string') return value.level
+  }
+  for (const value of Object.values(node)) {
+    const found = snapshotEffort(value, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
+// Fallback: the default level in ~/.codex/config.toml, re-read at most every
+// CONFIG_MS. A thread whose level was changed with /model differs from it,
+// which is why the snapshot is asked first.
+const CODEX_CONFIG = path.join(os.homedir(), '.codex', 'config.toml')
+const CONFIG_MS = 10_000
+let configEffort = { at: 0, value: null }
+
+function defaultEffort(now) {
+  if (now - configEffort.at > CONFIG_MS) {
+    let value = null
+    try {
+      const m = fs.readFileSync(CODEX_CONFIG, 'utf8').match(/^\s*model_reasoning_effort\s*=\s*"([^"]+)"/m)
+      value = m ? m[1] : null
+    } catch {}
+    configEffort = { at: now, value }
+  }
+  return configEffort.value
+}
+
+// The last snapshot, for checking which fields Codex sends; written at most
+// every DUMP_MS.
+const STATE_DUMP_FILE = path.join(os.tmpdir(), 'cache-statusline-cli', 'codex-state.json')
+const DUMP_MS = 10_000
+let dumpedAt = 0
+
+function dumpState(state, now) {
+  if (now - dumpedAt < DUMP_MS) return
+  dumpedAt = now
+  try {
+    fs.mkdirSync(path.dirname(STATE_DUMP_FILE), { recursive: true })
+    fs.writeFileSync(STATE_DUMP_FILE, JSON.stringify(state, null, 2))
+  } catch {}
 }
 
 // ---------- render ----------
 
+// Columns a UI tree takes: its leaves plus the gaps between a row's children.
+function treeWidth(node) {
+  if (!node) return 0
+  if (node.type === 'text') return width(String(node.children?.[0] ?? '').trim())
+  const kids = (node.children ?? []).filter(Boolean)
+  return kids.reduce((sum, k) => sum + treeWidth(k), 0) + (node.props?.gap ?? 0) * Math.max(0, kids.length - 1)
+}
+
+// Three lines, the thread and workspace first, then the quota table under its
+// header row and the thread's own block after a rule:
+//   Đánh giá tốc độ giảm cân · GPT-6.2-Sol (high) │         5h                        week                    │ phiên này
+//   my-project main sạch                          │ claude  ▰▱▱▱▱▱▱▱▱▱ 11% còn 1h07   ▰▰▰▰▰▱▱▱▱▱ 48% CN 15h   │ ctx   ▰▱▱▱▱▱▱▱▱▱ 4%
+//                                                 │ codex   ▱▱▱▱▱▱▱▱▱▱  1% còn 4h40   ▰▱▱▱▱▱▱▱▱▱  7% T2 14h58 │ cache ▰▰▰▰▰▰▰▰▱▱ 24:10
+// The left parts are padded to one width so the rules and the table line up.
+// Each line is one unbreakable row and the root wraps between them, so the
+// table holds its columns whenever the footer is too narrow for both side by
+// side; a wider footer shows them on one line.
 function render(state) {
   const now = Date.now()
+  dumpState(state, now)
   const thread = state?.thread ?? {}
-  const groups = []
 
   const head = []
   if (thread.name) head.push(text(cut(thread.name, TITLE_MAX, false), TONE.title, true))
@@ -251,26 +581,37 @@ function render(state) {
   if (model) {
     if (head.length) head.push(DOT)
     head.push(text(model, TONE.model))
-    if (thread.model.reasoning_level) head.push(dim(` (${thread.model.reasoning_level})`))
+    const effort = snapshotEffort(thread) || defaultEffort(now)
+    if (effort) head.push(dim(`(${effort})`))
   }
-  if (head.length) groups.push(head)
-
   const cwd = thread.workspace?.cwd
-  if (cwd) groups.push(workspaceParts(gitInfo(cwd, now)))
+  const info = [head.length ? row(1, head) : null, cwd ? workspacePart(gitInfo(cwd, now)) : null].filter(Boolean)
 
-  const codex = codexParts(state?.account, now)
-  if (codex.length) groups.push([dim('codex  '), ...codex])
-
-  const claude = claudeParts(now)
-  if (claude.length) groups.push([dim('claude  '), ...claude])
-
-  const children = []
-  groups.forEach((group, i) => {
-    if (i > 0) children.push(RULE)
-    children.push(...group)
+  const claude = claudeCells(now)
+  const codex = codexCells(state?.account, now)
+  // The session block's two lines sit beside the claude and codex rows; a
+  // missing quota row keeps its columns empty.
+  const [ctxLine, cacheLine] = sessionLines(threadContext(thread.id, now), now)
+  const empty = Array(7).fill(null)
+  const { laid } = layoutTable([
+    headerCells(),
+    [...(claude ?? empty), RULE_CELL, ...ctxLine],
+    [...(codex ?? empty), RULE_CELL, ...cacheLine],
+  ])
+  // The header row stands alone; the head beside the claude row, the workspace
+  // beside the codex row.
+  const left = [null, info[0], info[1]]
+  const leftWidth = Math.max(0, ...left.map(treeWidth))
+  const lines = laid.map(({ items, lead }, i) => {
+    // An empty leaf carries the lead, since Codex trims spaces inside leaves.
+    if (leftWidth === 0) return lead ? chain([{ node: text('', TONE.label), after: lead }, ...items]) : chain(items)
+    // A line with no left part gets a leaf of braille blanks (U+2800) as wide
+    // as the left column: Codex drops an empty leaf and trims whitespace, even
+    // no-break spaces, but keeps this blank character, so the rule stays put.
+    const node = left[i] ?? text('⠀'.repeat(leftWidth), TONE.label)
+    return chain([{ node, after: leftWidth - treeWidth(node) + 1 }, { node: RULE, after: 1 + lead }, ...items])
   })
-  if (children.length === 0) return null
-  return { type: 'row', props: { gap: 0, wrap: 'wrap' }, children }
+  return { type: 'row', props: { gap: 4, wrap: 'wrap' }, children: lines }
 }
 
 // ---------- MCP ----------

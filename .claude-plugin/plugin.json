@@ -1,1 +1,1 @@
-{ "name": "cache-statusline", "version": "0.9.3", "author": { "name": "chaugiakhang193" }, "description": "Band above the prompt: folder, branch, changed files, unpushed commits, 5h and weekly usage with resets, prompt-cache warm/cold, Codex quota", "types": "./types/index.d.ts" }
+{ "name": "cache-statusline", "version": "0.10.0", "author": { "name": "chaugiakhang193" }, "description": "Band above the prompt: folder, branch, changed files, unpushed commits, 5h and weekly usage with resets, prompt-cache warm/cold, Codex quota", "types": "./types/index.d.ts" }
