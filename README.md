@@ -22,6 +22,12 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the `claude` and
   `codex` rows, the header row stands alone above; both left parts are padded to one width so the rule and the
   table line up.
+- **Folder follows the work:** the folder and branch belong to the repository the session's file tools (Read,
+  Edit, Write, NotebookEdit, Grep, Glob) reached into last, not only the folder the session was opened in. Opened
+  on `Projects` and editing `Projects/shopflow`, it reads `Projects/shopflow` with that repository's branch; a
+  repository outside the session folder reads `<parent>/<repo>`. The leading part is dimmed. Paths outside any
+  repository (downloads, temp files) leave it where it was; shell commands are not parsed. With no repository
+  touched yet it shows the session folder, as before. (Claude terminal line and desktop band.)
 - **Middle:** the account's quota table under a header row (`5h`, `week`), one row per tool (`claude`, `codex`)
   and one column per window: gauge, percent (right-aligned) and the reset (`còn 1h07` for the 5-hour window,
   `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row

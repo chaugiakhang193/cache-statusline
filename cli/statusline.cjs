@@ -172,14 +172,40 @@ function folderLabel(cwd, root) {
   return [repoName, ...cwdParts.slice(rootParts.length)].join('/')
 }
 
-function workspaceParts(cwd) {
+function startsWithPath(parts, prefix) {
+  return prefix.length <= parts.length && prefix.every((seg, i) => parts[i]?.toLowerCase() === seg.toLowerCase())
+}
+
+const FOLDER_PREFIX_MAX = 10
+
+// The folder column. Inside the repository: "<repo>/<sub/folder>". A
+// repository below the session folder: "<session folder>/<path to it>"; one
+// elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
+// repository's name stands out.
+function folderPieces(cwd, root) {
+  const cwdParts = splitPath(cwd)
+  const rootParts = root ? splitPath(root) : []
+  if (!root || startsWithPath(cwdParts, rootParts)) {
+    return [{ text: middleCut(folderLabel(cwd, root), FOLDER_MAX), tone: 'folder' }]
+  }
+  const isBelow = cwdParts.length > 0 && startsWithPath(rootParts, cwdParts)
+  const prefix = isBelow ? cwdParts[cwdParts.length - 1] : rootParts[rootParts.length - 2]
+  const rest = isBelow ? rootParts.slice(cwdParts.length).join('/') : (rootParts[rootParts.length - 1] ?? root)
+  if (!prefix) return [{ text: middleCut(rest, FOLDER_MAX), tone: 'folder' }]
+  const head = `${endCut(prefix, FOLDER_PREFIX_MAX)}/`
+  return [
+    { text: head, tone: 'muted' },
+    { text: middleCut(rest, FOLDER_MAX - [...head].length), tone: 'folder', tight: true },
+  ]
+}
+
+function workspaceParts(cwd, activeRoot) {
   let root = null
   try {
-    root = git(['rev-parse', '--show-toplevel'], cwd)
+    root = git(['rev-parse', '--show-toplevel'], activeRoot || cwd)
   } catch {}
 
-  const folder = middleCut(folderLabel(cwd, root), FOLDER_MAX)
-  const parts = [{ label: 'folder', pieces: [{ text: folder, tone: 'folder' }] }]
+  const parts = [{ label: 'folder', pieces: folderPieces(cwd, root) }]
   // Says so outright, so a missing branch never reads as the line failing.
   if (!root) return [...parts, { label: 'branch', pieces: [{ text: 'không git', tone: 'muted', isPlain: true }] }]
 
@@ -244,6 +270,64 @@ function parseLines(text) {
     }
   }
   return out
+}
+
+// ---------- active repository ----------
+
+// Path arguments of the file tools (Read, Edit, Write, NotebookEdit, Grep,
+// Glob). Shell commands are not parsed: guessing paths from them misleads.
+const FILE_KEYS = ['file_path', 'notebook_path']
+const DIR_KEYS = ['path']
+// New folders resolved per run, so a burst of reads never stalls the line.
+const ACTIVE_LOOKUPS_MAX = 8
+// Folder → repository root lookups kept between runs; cleared past this size.
+const ROOTS_CACHE_MAX = 300
+
+// The folders one tool call names; relative paths are taken from the session folder.
+function toolDirs(input, cwd) {
+  if (!input || typeof input !== 'object') return []
+  const dirs = []
+  for (const key of [...FILE_KEYS, ...DIR_KEYS]) {
+    const raw = input[key]
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const p = path.resolve(cwd, raw.trim())
+    dirs.push(FILE_KEYS.includes(key) ? path.dirname(p) : p)
+  }
+  return dirs
+}
+
+function repoRootOf(dir, roots, budget) {
+  const key = dir.toLowerCase()
+  if (key in roots) return roots[key]
+  if (budget.left <= 0) return null
+  budget.left--
+  let root = null
+  try {
+    if (fs.statSync(dir).isDirectory()) root = git(['rev-parse', '--show-toplevel'], dir)
+  } catch {}
+  roots[key] = root
+  return root
+}
+
+// The repository the main thread's file tools reached into last, read from
+// the transcript tail; null when none of them did. Paths outside any
+// repository (downloads, temp files) are skipped.
+function lastToolRepo(transcript, size, cwd, roots) {
+  const entries = parseLines(readTail(transcript, size, TRANSCRIPT_TAIL_BYTES))
+  const budget = { left: ACTIVE_LOOKUPS_MAX }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]
+    if (e.type !== 'assistant' || e.isSidechain || !Array.isArray(e.message?.content)) continue
+    const uses = e.message.content.filter(b => b && b.type === 'tool_use')
+    for (let j = uses.length - 1; j >= 0; j--) {
+      const dirs = toolDirs(uses[j].input, cwd)
+      for (let k = dirs.length - 1; k >= 0; k--) {
+        const root = repoRootOf(dirs[k], roots, budget)
+        if (root) return root
+      }
+    }
+  }
+  return null
 }
 
 // ---------- title ----------
@@ -631,10 +715,18 @@ function drawTable(rows) {
   })
 }
 
-// Folder bold, then branch and its state, one space apart.
+// Folder name bold, then branch and its state, one space apart; a `tight`
+// piece follows the previous one with no space.
 function workspaceText(parts) {
   const pieces = parts.flatMap(part => part.pieces)
-  return pieces.map((p, i) => (i === 0 && !p.isPlain ? BOLD : '') + fg(TONE[p.tone]) + p.text + RESET).join(' ')
+  return pieces
+    .map((p, i) => (i > 0 && !p.tight ? ' ' : '') + (p.tone === 'folder' ? BOLD : '') + fg(TONE[p.tone]) + p.text + RESET)
+    .join('')
+}
+
+function workspacePlain(parts) {
+  const pieces = parts.flatMap(part => part.pieces)
+  return pieces.map((p, i) => (i > 0 && !p.tight ? ' ' : '') + p.text).join('')
 }
 
 // ---------- main ----------
@@ -651,10 +743,29 @@ function main(raw) {
   const file = statePath(input.session_id)
   const state = loadState(file)
 
-  const isStale = !state.slowAt || now - state.slowAt > SLOW_MS || state.cwd !== cwd
+  // The transcript grew: look again for the repository the tools work in. It
+  // stays on the last one found until a file tool reaches into another.
+  let transcriptSize = null
+  if (transcript) {
+    try {
+      transcriptSize = fs.statSync(transcript).size
+    } catch {}
+  }
+  const previousRoot = state.activeRoot || null
+  if (transcriptSize !== null && transcriptSize !== state.activeSize) {
+    try {
+      if (!state.roots || Object.keys(state.roots).length > ROOTS_CACHE_MAX) state.roots = {}
+      const root = lastToolRepo(transcript, transcriptSize, cwd, state.roots)
+      if (root) state.activeRoot = root
+      state.activeSize = transcriptSize
+    } catch {}
+  }
+
+  const isStale =
+    !state.slowAt || now - state.slowAt > SLOW_MS || state.cwd !== cwd || (state.activeRoot || null) !== previousRoot
   if (isStale) {
     try {
-      state.workspace = workspaceParts(cwd)
+      state.workspace = workspaceParts(cwd, state.activeRoot)
     } catch {
       state.workspace = []
     }
@@ -670,9 +781,9 @@ function main(raw) {
   // A rename shows at once, without waiting for the slow refresh.
   if (typeof input.session_name === 'string' && input.session_name.trim()) state.title = input.session_name.trim()
 
-  if (transcript) {
+  if (transcript && transcriptSize !== null) {
     try {
-      const size = fs.statSync(transcript).size
+      const size = transcriptSize
       if (size !== state.transcriptSize) {
         const cache = lastCacheState(transcript)
         if (cache) {
@@ -697,7 +808,7 @@ function main(raw) {
     .filter(Boolean)
     .join(`${fg(TONE.divider)} · ${RESET}`)
   const ws = state.workspace || []
-  const wsPlain = ws.flatMap(part => part.pieces.map(p => p.text)).join(' ')
+  const wsPlain = workspacePlain(ws)
   const left = [
     { plain: headPlain, colored: headColored },
     { plain: wsPlain, colored: workspaceText(ws) },

@@ -1,4 +1,4 @@
-export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | QuotaTone | WindowTone
+export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | 'paceMark' | 'hidden' | QuotaTone | WindowTone
 
 // The gauges' ten levels, one per cell, yellow to red.
 export type QuotaTone = 'q1' | 'q2' | 'q3' | 'q4' | 'q5' | 'q6' | 'q7' | 'q8' | 'q9' | 'q10'
@@ -16,8 +16,9 @@ export type Piece = { text: string; tone: Tone; tight?: boolean }
 export type Part = { label?: string; meta?: string; pieces: Piece[] }
 
 // One quota window in the usage table: gauge, percent (right-aligned), meta;
-// `isSoon` draws the meta in yellow (reset within 15 minutes).
-export type Cell = { gauge: Piece[]; percent: Piece; meta?: string; isSoon?: boolean }
+// `isSoon` draws the meta in yellow (reset within 15 minutes); `mark`, the
+// gauge cell where the window's time stands (5h/week on the band).
+export type Cell = { gauge: Piece[]; percent: Piece; meta?: string; isSoon?: boolean; mark?: number }
 
 // One row of the usage table (Claude, Codex), columns 5h and week.
 export type UsageRow = { label: string; five: Cell | null; week: Cell | null }

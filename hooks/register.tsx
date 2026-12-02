@@ -20,6 +20,17 @@ type Line = {
   codex: CodexCache
   // The Claude quota last written for the Codex footer, to skip unchanged writes.
   sharedUsage: string | null
+  active: ActiveRepo
+}
+
+// The repository the session's file tools reached into last. A session opened
+// on a parent folder (a workspace holding several repositories) works in one
+// of them at a time, and the band follows it. `seen` is the newest transcript
+// row read; `roots` caches each folder's repository root (null: not in one).
+type ActiveRepo = { root: string | null; seen: string | undefined; roots: Map<string, string | null> }
+
+function emptyActive(): ActiveRepo {
+  return { root: null, seen: undefined, roots: new Map() }
 }
 
 // Claude's quota for the Codex footer (codex/statusline-mcp.cjs): the same file
@@ -61,6 +72,10 @@ const TONE_COLOR: Record<Tone, Color> = {
   track: '#44475a',
   // The cache gauge's last tenth (about to go cold); its other levels are q2..q10.
   chill: '#8be9fd',
+  // The triangle pointing at where the 5h/week window's time stands, and the
+  // cells that place it, drawn with zero alpha.
+  paceMark: '#f8f8f2',
+  hidden: 'rgba(0, 0, 0, 0)',
   // Ten levels, one per gauge cell, yellow to red in even steps; the quota
   // gauge uses all ten, the cache gauge q2..q10 and chill.
   q1: '#ffe066',
@@ -165,14 +180,43 @@ function parseTime(iso: string | undefined): number | null {
 // 10 cells: the colour of the 10-level scale. 20 cells: the colour of the last
 // lit cell (w1..w20), so the colour and the cells change at the same 5% steps.
 // No cell lit: the percent in white.
-function usageCell(percent: number, meta?: string, isSoon = false, cells = QUOTA_CELLS): Cell {
+// With `elapsed` (how far through its window the quota is, 0..1), `mark` is
+// the gauge cell where the window's time stands: what an even pace would
+// have used by now. The band points a triangle at it; lit cells past it are
+// use ahead of that pace.
+function usageCell(percent: number, meta?: string, isSoon = false, cells = QUOTA_CELLS, elapsed: number | null = null): Cell {
   const filled = filledCells(percent, cells)
   const tone: Tone =
     cells === WINDOW_CELLS ? ((filled > 0 && WINDOW_TONES[filled - 1]) || 'ok') : usageTone(percent)
   const gauge: Piece[] = []
   if (filled > 0) gauge.push({ text: '▰'.repeat(filled), tone })
   if (filled < cells) gauge.push({ text: '▱'.repeat(cells - filled), tone: 'track', tight: filled > 0 })
-  return { gauge, percent: { text: `${percent}%`, tone }, meta, isSoon }
+  const mark = elapsed === null ? undefined : Math.min(cells - 1, Math.floor(elapsed * cells))
+  return { gauge, percent: { text: `${percent}%`, tone }, meta, isSoon, mark }
+}
+
+// Gauge cells a window's name ("week") covers on the header line, with room
+// to spare: the caption text is smaller than the gauge cells.
+const HEADER_NAME_CELLS = 4
+
+// A triangle line for a gauge: `mark` gauge cells drawn fully transparent, so
+// they take the cells' exact width, then the triangle over cell `mark`.
+function markPieces(mark: number, glyph: string): Piece[] {
+  const pieces: Piece[] = []
+  if (mark > 0) pieces.push({ text: '▰'.repeat(mark), tone: 'hidden' })
+  pieces.push({ text: glyph, tone: 'paceMark', tight: mark > 0 })
+  return pieces
+}
+
+const FIVE_HOUR_MS = 5 * 3_600_000
+const WEEK_MS = 7 * 86_400_000
+
+// How far through its window a quota is, 0..1, from when the window resets;
+// null when that is unknown or already passed.
+function elapsedShare(resetsAt: number | null, windowMs: number, now: number): number | null {
+  if (resetsAt === null || resetsAt <= now) return null
+  const left = resetsAt - now
+  return left > windowMs ? 0 : 1 - left / windowMs
 }
 
 function splitPath(p: string): string[] {
@@ -202,6 +246,14 @@ function middleCut(text: string, max: number): string {
   const head = Math.ceil((max - 1) / 2)
   const tail = max - 1 - head
   return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`
+}
+
+// A part's first piece is bold, except in the folder column, where only the
+// repository's name is (its dimmed prefix stays regular).
+function isBoldPiece(pieces: Piece[], index: number): boolean {
+  const piece = pieces[index]
+  if (pieces.some(p => p.tone === 'folder')) return piece?.tone === 'folder'
+  return index === 0
 }
 
 function fiveHourReset(iso: string | undefined, now: number): string | undefined {
@@ -307,6 +359,7 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
           fiveLive ? `còn ${minutesLeft(five.resetsAt - now)}` : 'đã reset',
           isResetSoon(five.resetsAt, now),
           WINDOW_CELLS,
+          fiveLive ? elapsedShare(five.resetsAt, FIVE_HOUR_MS, now) : null,
         )
       : null,
     week: week
@@ -315,6 +368,7 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
           weekLive ? weekLabel(week.resetsAt) : 'đã reset',
           isResetSoon(week.resetsAt, now),
           WINDOW_CELLS,
+          weekLive ? elapsedShare(week.resetsAt, WEEK_MS, now) : null,
         )
       : null,
   }
@@ -369,15 +423,118 @@ async function syncPieces($: EngineInterface, root: string): Promise<Piece[]> {
   }
 }
 
-async function workspaceParts($: EngineInterface): Promise<Part[]> {
+// Path arguments of the file tools (Read, Edit, Write, NotebookEdit, Grep,
+// Glob). Shell commands are not parsed: guessing paths from them misleads.
+const FILE_KEYS = ['file_path', 'notebook_path']
+const DIR_KEYS = ['path']
+// How far back a session's first read looks for a file tool call.
+const ACTIVE_SEED_ROWS = 60
+// New folders resolved per refresh, so a burst of reads never stalls the band.
+const ACTIVE_LOOKUPS_MAX = 8
+
+function isAbsolute(p: string): boolean {
+  return /^[A-Za-z]:\//.test(p) || p.startsWith('/')
+}
+
+function parentDir(p: string): string {
+  const cut = p.lastIndexOf('/')
+  return cut > 0 ? p.slice(0, cut) : p
+}
+
+// The folders one tool call names, in forward slashes, relative paths taken
+// from the session folder.
+function toolDirs(input: Record<string, unknown> | undefined, cwd: string): string[] {
+  if (!input) return []
+  const dirs: string[] = []
+  for (const key of [...FILE_KEYS, ...DIR_KEYS]) {
+    const raw = input[key]
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    let p = raw.trim().replace(/\\/g, '/')
+    if (!isAbsolute(p)) p = `${cwd.replace(/\\/g, '/')}/${p}`
+    dirs.push(FILE_KEYS.includes(key) ? parentDir(p) : p.replace(/\/+$/, ''))
+  }
+  return dirs
+}
+
+async function repoRoot($: EngineInterface, active: ActiveRepo, dir: string, budget: { left: number }) {
+  const key = dir.toLowerCase()
+  if (active.roots.has(key)) return active.roots.get(key) ?? null
+  if (budget.left <= 0) return null
+  budget.left--
+  let root: string | null = null
+  try {
+    const copy = await $.vcs.detect({ path: dir })
+    root = copy?.root ?? null
+  } catch {}
+  active.roots.set(key, root)
+  return root
+}
+
+// Reads the transcript rows added since the last refresh and moves the active
+// repository to the last one a file tool touched. Paths outside any
+// repository (downloads, temp files) leave it where it was.
+async function trackActiveRepo($: EngineInterface, active: ActiveRepo, cwd: string): Promise<void> {
+  const rows = await $.session.messages(active.seen === undefined ? { last: ACTIVE_SEED_ROWS } : { after: active.seen })
+  if ('deny' in rows) {
+    active.seen = undefined
+    return
+  }
+  const budget = { left: ACTIVE_LOOKUPS_MAX }
+  for (const row of rows) {
+    if (row.role !== 'assistant') continue
+    for (const use of row.toolUses ?? []) {
+      for (const dir of toolDirs(use.input, cwd)) {
+        const root = await repoRoot($, active, dir, budget)
+        if (root) active.root = root
+      }
+    }
+  }
+  active.seen = rows.at(-1)?.uuid ?? active.seen
+}
+
+function startsWithPath(parts: string[], prefix: string[]): boolean {
+  return prefix.length <= parts.length && prefix.every((seg, i) => parts[i]?.toLowerCase() === seg.toLowerCase())
+}
+
+const FOLDER_PREFIX_MAX = 10
+
+// The folder column. Inside the repository: "<repo>/<sub/folder>". A
+// repository below the session folder: "<session folder>/<path to it>"; one
+// elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
+// repository's name stands out.
+function folderPieces(cwd: string, root: string | null): Piece[] {
+  const cwdParts = splitPath(cwd)
+  const rootParts = root ? splitPath(root) : []
+  if (!root || startsWithPath(cwdParts, rootParts)) {
+    return [{ text: middleCut(folderLabel(cwd, root), FOLDER_MAX), tone: 'folder' }]
+  }
+  const isBelow = cwdParts.length > 0 && startsWithPath(rootParts, cwdParts)
+  const prefix = isBelow ? cwdParts[cwdParts.length - 1] : rootParts[rootParts.length - 2]
+  const rest = isBelow ? rootParts.slice(cwdParts.length).join('/') : (rootParts[rootParts.length - 1] ?? root)
+  if (!prefix) return [{ text: middleCut(rest, FOLDER_MAX), tone: 'folder' }]
+  const head = `${endCut(prefix, FOLDER_PREFIX_MAX)}/`
+  return [
+    { text: head, tone: 'muted' },
+    { text: middleCut(rest, FOLDER_MAX - [...head].length), tone: 'folder', tight: true },
+  ]
+}
+
+function endCut(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join('')}…`
+}
+
+async function workspaceParts($: EngineInterface, line: Line): Promise<Part[]> {
   const cwd = await $.session.cwd()
+  try {
+    await trackActiveRepo($, line.active, cwd)
+  } catch {}
   let copy: VcsDetectResult = null
   try {
-    copy = await $.vcs.detect({ path: cwd })
+    copy = await $.vcs.detect({ path: line.active.root ?? cwd })
   } catch {}
 
-  const folder = middleCut(folderLabel(cwd, copy?.root ?? null), FOLDER_MAX)
-  const parts: Part[] = [{ label: 'folder', pieces: [{ text: folder, tone: 'folder' }] }]
+  const parts: Part[] = [{ label: 'folder', pieces: folderPieces(cwd, copy?.root ?? null) }]
   // Says so outright, so a missing branch never reads as the band failing.
   if (!copy) return [...parts, { label: 'branch', pieces: [{ text: 'không git', tone: 'muted' }] }]
 
@@ -437,7 +594,7 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
   let context: Cell | null = null
 
   try {
-    workspace = await workspaceParts($)
+    workspace = await workspaceParts($, line)
   } catch {}
 
   try {
@@ -456,10 +613,22 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
       claude = {
         label: 'claude',
         five: five
-          ? usageCell(Math.round(five.percentUsed), fiveHourReset(five.resetsAt, now), isResetSoon(parseTime(five.resetsAt), now), WINDOW_CELLS)
+          ? usageCell(
+              Math.round(five.percentUsed),
+              fiveHourReset(five.resetsAt, now),
+              isResetSoon(parseTime(five.resetsAt), now),
+              WINDOW_CELLS,
+              elapsedShare(parseTime(five.resetsAt), FIVE_HOUR_MS, now),
+            )
           : null,
         week: week
-          ? usageCell(Math.round(week.percentUsed), weekReset(week.resetsAt), isResetSoon(parseTime(week.resetsAt), now), WINDOW_CELLS)
+          ? usageCell(
+              Math.round(week.percentUsed),
+              weekReset(week.resetsAt),
+              isResetSoon(parseTime(week.resetsAt), now),
+              WINDOW_CELLS,
+              elapsedShare(parseTime(week.resetsAt), WEEK_MS, now),
+            )
           : null,
       }
     }
@@ -502,6 +671,7 @@ export const register: Register = on => {
     drawnCache: null,
     codex: { file: null, size: 0, snapshot: null },
     sharedUsage: null,
+    active: emptyActive(),
   }
   let cancelTicks: (() => void) | null = null
 
@@ -509,6 +679,7 @@ export const register: Register = on => {
     const result = await next(e)
     // Clears the bottom-bar line an earlier version of this mod pinned.
     $.ui.status(undefined)
+    line.active = emptyActive()
     cancelTicks?.()
     const full = $.clock.every(30_000, () => {
       void refresh($, line)
@@ -576,7 +747,7 @@ export const register: Register = on => {
               <Text
                 key={`q${j}`}
                 color={TONE_COLOR[piece.tone]}
-                weight={isFirstBold && j === 0 ? 'semibold' : 'regular'}
+                weight={isFirstBold && isBoldPiece(pieces, j) ? 'semibold' : 'regular'}
               >
                 {j > 0 && !piece.tight ? ' ' : ''}
                 {piece.text}
@@ -595,31 +766,64 @@ export const register: Register = on => {
       </Box>
     )
     // One window (5h or week): gauge, percent right-aligned, then the reset.
-    const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null) => (
+    // With `hasMark` (5h and week), a ▼ on the header line points at where the
+    // first row's (claude) window time stands. It floats over the header
+    // (position absolute) so the header keeps its height. While the ▼ stands
+    // over the cells the window's name takes, the name moves to the header's
+    // right end, so the two never overlap. The second row (codex) resets at
+    // other times, so it gets its own ▼ on a line between the two rows, which
+    // also sets codex apart from claude. Every column takes that line (blank
+    // outside the gauges) so the rows stay level.
+    const second = usage[1]
+    const hasGap = second !== undefined && (second.five?.mark !== undefined || second.week?.mark !== undefined)
+    const withGap = <T,>(lines: T[], gap: T): T[] => (hasGap ? lines.flatMap((line, k) => (k === 1 ? [gap, line] : [line])) : lines)
+    const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null, hasMark = false) => {
+      const first = usage[0]
+      const top = hasMark && first ? pick(first)?.mark : undefined
+      const between = hasMark && second ? pick(second)?.mark : undefined
+      const isNameRight = top !== undefined && top < HEADER_NAME_CELLS
+      return (
       <Box key={key} flexDirection="row" columnGap="xs" flexShrink={0}>
         <Box flexDirection="column">
-          {caption('c', header)}
-          {usage.map((row, k) => {
-            const cell = pick(row)
-            return cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted)
-          })}
+          <Box key="h" position="relative" flexDirection="row" justifyContent={isNameRight ? 'flex-end' : 'flex-start'}>
+            {caption('c', header)}
+            {top !== undefined ? (
+              <Box position="absolute" top={0} left={0}>
+                {pieceLine('m', markPieces(top, '▼'), false)}
+              </Box>
+            ) : null}
+          </Box>
+          {withGap(
+            usage.map((row, k) => {
+              const cell = pick(row)
+              return cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted)
+            }),
+            between !== undefined ? pieceLine('gap', markPieces(between, '▼'), false) : plainLine('gap', ' ', LABEL_COLOR),
+          )}
         </Box>
         <Box flexDirection="column" alignItems="flex-end">
           {caption('c', ' ')}
-          {usage.map((row, k) => {
-            const cell = pick(row)
-            return cell ? pieceLine(`p${k}`, [cell.percent]) : plainLine(`p${k}`, ' ', LABEL_COLOR)
-          })}
+          {withGap(
+            usage.map((row, k) => {
+              const cell = pick(row)
+              return cell ? pieceLine(`p${k}`, [cell.percent]) : plainLine(`p${k}`, ' ', LABEL_COLOR)
+            }),
+            plainLine('gap', ' ', LABEL_COLOR),
+          )}
         </Box>
         <Box flexDirection="column">
           {caption('c', ' ')}
-          {usage.map((row, k) => {
-            const cell = pick(row)
-            return plainLine(`m${k}`, cell?.meta ?? '', cell?.isSoon ? TONE_COLOR.warn : LABEL_COLOR)
-          })}
+          {withGap(
+            usage.map((row, k) => {
+              const cell = pick(row)
+              return plainLine(`m${k}`, cell?.meta ?? '', cell?.isSoon ? TONE_COLOR.warn : LABEL_COLOR)
+            }),
+            plainLine('gap', ' ', LABEL_COLOR),
+          )}
         </Box>
       </Box>
-    )
+      )
+    }
 
     // This session's own figures join the workspace on the top row: ctx (the
     // context window the last request filled) and the prompt cache. The band
@@ -654,10 +858,13 @@ export const register: Register = on => {
         <Box key="table" flexDirection="row" columnGap="md">
           <Box flexDirection="column" flexShrink={0}>
             {caption('c', ' ')}
-            {usage.map((row, k) => plainLine(`l${k}`, row.label, LABEL_COLOR))}
+            {withGap(
+              usage.map((row, k) => plainLine(`l${k}`, row.label, LABEL_COLOR)),
+              plainLine('gap', ' ', LABEL_COLOR),
+            )}
           </Box>
-          {windowColumns('five', '5h', row => row.five)}
-          {windowColumns('week', 'week', row => row.week)}
+          {windowColumns('five', '5h', row => row.five, true)}
+          {windowColumns('week', 'week', row => row.week, true)}
         </Box>
       ) : null
 
