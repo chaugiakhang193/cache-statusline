@@ -91,7 +91,7 @@ const FIVE_HOUR_MS = 5 * 3_600_000
 const WEEK_MS = 7 * 86_400_000
 // Narrow glyphs, East Asian Width "N", one column in every terminal (U+25BC ▼
 // and U+25B2 ▲ are "A" and take two where ambiguous width counts as wide):
-// ▴ points up at the claude row, ▾ down at the codex row, each in its row's
+// ▴ points up at the codex row, ▾ down at the claude row, each in its row's
 // colour; ⇕, in neither, at both when the two windows stand on one cell.
 const PACE_UP = '▴'
 const PACE_DOWN = '▾'
@@ -218,7 +218,7 @@ function quotaCells(name, five, week) {
 const RULE_CELL = cell(RULE, '│')
 
 // One window's cell on the triangle line: its name, then ▴ at the cell where
-// claude's window time stands and ▾ at codex's, ⇕ where both stand on one
+// codex's window time stands and ▾ at claude's, ⇕ where both stand on one
 // cell. The name starts the gauge; while a triangle stands in its cells, the
 // name slides left with the leftmost one, one space before it, past the
 // gauge's start if need be, so the two keep one gap and the name never jumps.
@@ -228,8 +228,8 @@ function nameMarkCell(name, up, down) {
   const marks = []
   if (up !== undefined && up === down) marks.push({ text: PACE_BOTH, at: up, color: TONE.paceMark })
   else {
-    if (up !== undefined) marks.push({ text: PACE_UP, at: up, color: TONE.claude })
-    if (down !== undefined) marks.push({ text: PACE_DOWN, at: down, color: TONE.codex })
+    if (up !== undefined) marks.push({ text: PACE_UP, at: up, color: TONE.codex })
+    if (down !== undefined) marks.push({ text: PACE_DOWN, at: down, color: TONE.claude })
   }
   marks.sort((x, y) => x.at - y.at)
   const offset = marks.length ? Math.min(0, marks[0].at - 1 - name.length) : 0
@@ -249,19 +249,19 @@ function nameMarkCell(name, up, down) {
   return { ...cell(node, content), offset }
 }
 
-// The line between the claude and codex rows. Over each gauge, the window's
+// The line between the codex and claude rows. Over each gauge, the window's
 // name and the triangles where the two windows' time stands (Claude and Codex
 // reset apart), so one line serves both rows within Codex's three footer
 // lines; "phiên này" heading the session block between its two lines (a
 // spanning cell, left out of the column widths).
-function markCells(first, second) {
+function markCells(codex, claude) {
   const session = { ...cell(dim('phiên này'), 'phiên này'), span: true }
   return [
     null,
-    nameMarkCell('5h', first?.five?.mark, second?.five?.mark),
+    nameMarkCell('5h', codex?.five?.mark, claude?.five?.mark),
     null,
     null,
-    nameMarkCell('week', first?.week?.mark, second?.week?.mark),
+    nameMarkCell('week', codex?.week?.mark, claude?.week?.mark),
     null,
     null,
     RULE_CELL,
@@ -687,18 +687,18 @@ function render(state) {
   const claude = claudeWindows(now)
   const codex = codexWindows(state?.account, now)
   shareCodexLimits(state?.account, now)
-  // The session block's two lines sit beside the claude and codex rows; a
-  // missing quota row keeps its columns empty.
+  // Codex's own quota on top, Claude's under it; the session block's two
+  // lines sit beside the two rows. A missing quota row keeps its columns empty.
   const [ctxLine, cacheLine] = sessionLines(threadContext(thread.id, now), now)
   const empty = Array(7).fill(null)
   // Codex shows at most three footer lines and cuts the rest, so both rows'
   // triangles share the line between them.
   const { laid } = layoutTable([
-    [...(claude ? quotaCells('claude', claude.five, claude.week) : empty), RULE_CELL, ...ctxLine],
-    markCells(claude, codex),
-    [...(codex ? quotaCells('codex', codex.five, codex.week) : empty), RULE_CELL, ...cacheLine],
+    [...(codex ? quotaCells('codex', codex.five, codex.week) : empty), RULE_CELL, ...ctxLine],
+    markCells(codex, claude),
+    [...(claude ? quotaCells('claude', claude.five, claude.week) : empty), RULE_CELL, ...cacheLine],
   ])
-  // The head beside the claude row, the workspace beside the codex row; the
+  // The head beside the codex row, the workspace beside the claude row; the
   // triangle line between them has nothing on the left.
   const left = [info[0], null, info[1]]
   const leftWidth = Math.max(0, ...left.map(treeWidth))
