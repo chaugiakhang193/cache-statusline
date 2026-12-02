@@ -5,9 +5,9 @@
 // `params._meta["com.openai/codex-statusline-state"]`, and draws the returned
 // UI tree as up to three lines:
 //
-//   title · model (effort) │        5h …        week …   │ phiên này
-//   folder branch ±n ↑k    │ claude ▰▰▰▰▰▰▰▱▱▱ … ▰▰▰▱▱▱▱▱▱▱ … │ ctx   ▰▱▱▱▱▱▱▱▱▱ 4%
-//                          │ codex  ▰▰▱▱▱▱▱▱▱▱ … ▰▱▱▱▱▱▱▱▱▱ … │ cache ▰▰▰▰▰▰▰▰▱▱ 24:10
+//   title · model (effort) │ claude ▰▰▰▰▰▰▰▱▱▱ … ▰▰▰▱▱▱▱▱▱▱ … │ ctx   ▰▱▱▱▱▱▱▱▱▱ 4%
+//                          │        ▾  ▴       5h   ⇕       week │ phiên này
+//   folder branch ±n ↑k    │ codex  ▰▰▱▱▱▱▱▱▱▱ … ▰▱▱▱▱▱▱▱▱▱ … │ cache ▰▰▰▰▰▰▰▰▱▱ 24:10
 //
 // The quota table is the account's (both tools); the "phiên này" block is the
 // displayed Codex thread's own: its context window and prompt cache, both read
@@ -80,15 +80,19 @@ const TONE = {
   q8: '#ff663d',
   q9: '#ff503c',
   q10: '#ff3b3b',
-  // The triangle over the gauge cell where a window's time stands.
+  // The pace triangles between the quota rows.
   paceMark: '#f8f8f2',
 }
 
 const FIVE_HOUR_MS = 5 * 3_600_000
 const WEEK_MS = 7 * 86_400_000
-// A narrow triangle: East Asian Width "N", one column in every terminal
-// (U+25BC ▼ is "A" and takes two where ambiguous width counts as wide).
-const PACE_GLYPH = '▾'
+// Narrow glyphs, East Asian Width "N", one column in every terminal (U+25BC ▼
+// and U+25B2 ▲ are "A" and take two where ambiguous width counts as wide):
+// ▴ points up at the claude row, ▾ down at the codex row, ⇕ at both when the
+// two windows stand on one cell.
+const PACE_UP = '▴'
+const PACE_DOWN = '▾'
+const PACE_BOTH = '⇕'
 
 // ---------- formatting ----------
 
@@ -186,8 +190,8 @@ function width(content) {
 const cell = (node, content) => ({ node, content })
 
 // One quota row's cells in column order: name, then per window gauge, percent,
-// reset; null where there is nothing to draw. The window names sit in the
-// header row.
+// reset; null where there is nothing to draw. The window names sit on the
+// triangle line between the rows.
 function quotaCells(name, five, week) {
   const cells = [cell(dim(name), name)]
   for (const w of [five, week]) {
@@ -209,29 +213,44 @@ function quotaCells(name, five, week) {
 
 const RULE_CELL = cell(RULE, '│')
 
-// A gauge-wide cell holding the window's name and a triangle over cell
-// `mark`. The name starts the cell; while the triangle stands where the name
-// would be, the name moves to the cell's right end so the two never overlap.
-// Without a mark it is the name alone; without a name, the triangle alone.
-// `offset`: columns into the gauge where the cell's first leaf starts, since
-// Codex trims the spaces a leaf starts with.
-function markCell(name, mark) {
-  if (mark === undefined) return name ? cell(dim(name), name) : null
-  const glyph = { node: text(PACE_GLYPH, TONE.paceMark), text: PACE_GLYPH, at: mark }
-  if (!name) return { ...cell(glyph.node, glyph.text), offset: mark }
-  const label = { node: dim(name), text: name, at: mark >= name.length + 1 ? 0 : QUOTA_CELLS - name.length }
-  const [a, b] = [glyph, label].sort((x, y) => x.at - y.at)
-  const gap = b.at - a.at - a.text.length
-  return { ...cell(row(gap, [a.node, b.node]), a.text + ' '.repeat(gap) + b.text), offset: a.at }
+// The triangles over one window's gauge: ▴ at the cell where claude's window
+// time stands, ▾ at codex's, ⇕ where both stand on one cell; null when the
+// window has neither. `offset`: columns into the gauge where the first leaf
+// starts, since Codex trims the spaces a leaf starts with.
+function markGauge(up, down) {
+  const marks = []
+  if (up !== undefined && up === down) marks.push({ text: PACE_BOTH, at: up })
+  else {
+    if (up !== undefined) marks.push({ text: PACE_UP, at: up })
+    if (down !== undefined) marks.push({ text: PACE_DOWN, at: down })
+  }
+  if (marks.length === 0) return null
+  const [a, b] = marks.sort((x, y) => x.at - y.at)
+  if (!b) return { ...cell(text(a.text, TONE.paceMark), a.text), offset: a.at }
+  const gap = b.at - a.at - 1
+  const node = row(gap, [text(a.text, TONE.paceMark), text(b.text, TONE.paceMark)])
+  return { ...cell(node, a.text + ' '.repeat(gap) + b.text), offset: a.at }
 }
 
-// The header row: window names over their gauges, each with a triangle over
-// the cell where the first row's (claude) window time stands; "phiên này"
-// over the session block (a spanning cell, left out of the column widths).
-// The resets stay on each row, Claude and Codex reset apart.
-function headerCells(first) {
+// The line between the claude and codex rows. Over each gauge, the triangles
+// where the two windows' time stands (Claude and Codex reset apart), so one
+// line serves both rows within Codex's three footer lines; the window's name
+// in its reset column, clear of the triangles; "phiên này" heading the
+// session block between its two lines (a spanning cell, left out of the
+// column widths).
+function markCells(first, second) {
   const session = { ...cell(dim('phiên này'), 'phiên này'), span: true }
-  return [null, markCell('5h', first?.five?.mark), null, null, markCell('week', first?.week?.mark), null, null, RULE_CELL, session]
+  return [
+    null,
+    markGauge(first?.five?.mark, second?.five?.mark),
+    null,
+    cell(dim('5h'), '5h'),
+    markGauge(first?.week?.mark, second?.week?.mark),
+    null,
+    cell(dim('week'), 'week'),
+    RULE_CELL,
+    session,
+  ]
 }
 
 // Spaces after each column, and the columns aligned right (the percents).
@@ -631,16 +650,16 @@ function render(state) {
   // missing quota row keeps its columns empty.
   const [ctxLine, cacheLine] = sessionLines(threadContext(thread.id, now), now)
   const empty = Array(7).fill(null)
-  // Codex shows at most three footer lines and cuts the rest, so the codex row
-  // gets no triangle line of its own (the terminal status line has one).
+  // Codex shows at most three footer lines and cuts the rest, so both rows'
+  // triangles share the line between them.
   const { laid } = layoutTable([
-    headerCells(claude),
     [...(claude ? quotaCells('claude', claude.five, claude.week) : empty), RULE_CELL, ...ctxLine],
+    markCells(claude, codex),
     [...(codex ? quotaCells('codex', codex.five, codex.week) : empty), RULE_CELL, ...cacheLine],
   ])
-  // The header row stands alone; the head beside the claude row, the workspace
-  // beside the codex row.
-  const left = [null, info[0], info[1]]
+  // The head beside the claude row, the workspace beside the codex row; the
+  // triangle line between them has nothing on the left.
+  const left = [info[0], null, info[1]]
   const leftWidth = Math.max(0, ...left.map(treeWidth))
   const lines = laid.map(({ items, lead }, i) => {
     // An empty leaf carries the lead, since Codex trims spaces inside leaves.

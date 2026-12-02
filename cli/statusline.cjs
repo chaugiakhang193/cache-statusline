@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Terminal status line laid like the Codex footer:
-//   title · model (effort) │        5h …        week …   │ phiên này
-//   folder branch ±n ↑k    │ claude ▰▰▰▰▰▰▰▱▱▱ … ▰▰▰▱▱▱▱▱▱▱ … │ ctx   ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
-//                          │ codex  ▰▰▱▱▱▱▱▱▱▱ … ▰▱▱▱▱▱▱▱▱▱ … │ cache ▰▰▰▰▰▰▰▰▰▰ 59:00 1h
+//   title · model (effort) │ claude ▰▰▰▰▰▰▰▱▱▱ … ▰▰▰▱▱▱▱▱▱▱ … │ ctx   ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+//                          │        ▾  ▴       5h   ⇕       week │ phiên này
+//   folder branch ±n ↑k    │ codex  ▰▰▱▱▱▱▱▱▱▱ … ▰▱▱▱▱▱▱▱▱▱ … │ cache ▰▰▰▰▰▰▰▰▰▰ 59:00 1h
 //
 // The quota table is the account's (both tools); the "phiên này" block is this
 // Claude session's own: its context window and its prompt cache.
@@ -67,15 +67,19 @@ const TONE = {
   q8: '#ff663d',
   q9: '#ff503c',
   q10: '#ff3b3b',
-  // The triangle over the gauge cell where a window's time stands.
+  // The pace triangles between the quota rows.
   paceMark: '#f8f8f2',
 }
 
 const FIVE_HOUR_MS = 5 * 3_600_000
 const WEEK_MS = 7 * 86_400_000
-// A narrow triangle: East Asian Width "N", one column in every terminal
-// (U+25BC ▼ is "A" and takes two where ambiguous width counts as wide).
-const PACE_GLYPH = '▾'
+// Narrow glyphs, East Asian Width "N", one column in every terminal (U+25BC ▼
+// and U+25B2 ▲ are "A" and take two where ambiguous width counts as wide):
+// ▴ points up at the claude row, ▾ down at the codex row, ⇕ at both when the
+// two windows stand on one cell.
+const PACE_UP = '▴'
+const PACE_DOWN = '▾'
+const PACE_BOTH = '⇕'
 
 // ---------- formatting ----------
 
@@ -644,7 +648,8 @@ const cell = (colored, plain) => ({ colored, plain })
 const dimCell = text => cell(fg(TONE.label) + text + RESET, text)
 
 // One quota row in column order: name, then per window gauge, percent, reset;
-// null where there is nothing to draw. The window names sit in the header row.
+// null where there is nothing to draw. The window names sit on the triangle
+// line between the rows.
 function quotaCells(name, parts) {
   const cells = [dimCell(name)]
   for (const label of ['5h', 'week']) {
@@ -704,24 +709,22 @@ function cacheCells(part) {
 
 const RULE_CELL = cell(fg(TONE.divider) + '│' + RESET, '│')
 
-// A gauge-wide line holding the window's name and a triangle over cell
-// `mark`. The name starts the line; while the triangle stands where the name
-// would be, the name moves to the line's right end so the two never overlap.
-// Without a mark it is the name alone; without a name, the triangle alone.
-function markCell(name, mark) {
-  if (mark === undefined) return name ? dimCell(name) : null
-  const glyph = { text: PACE_GLYPH, tone: 'paceMark', at: mark }
-  if (!name) return markLine([glyph])
-  const at = mark >= name.length + 1 ? 0 : QUOTA_CELLS - name.length
-  return markLine([glyph, { text: name, tone: 'label', at }])
-}
-
-function markLine(pieces) {
+// The triangles over one window's gauge: ▴ at the cell where claude's window
+// time stands, ▾ at codex's, ⇕ where both stand on one cell; null when the
+// window has neither.
+function markGauge(up, down) {
+  const pieces = []
+  if (up !== undefined && up === down) pieces.push({ text: PACE_BOTH, at: up })
+  else {
+    if (up !== undefined) pieces.push({ text: PACE_UP, at: up })
+    if (down !== undefined) pieces.push({ text: PACE_DOWN, at: down })
+  }
+  if (pieces.length === 0) return null
   let colored = ''
   let plain = ''
-  for (const p of [...pieces].sort((a, b) => a.at - b.at)) {
+  for (const p of pieces.sort((a, b) => a.at - b.at)) {
     const gap = ' '.repeat(p.at - plain.length)
-    colored += gap + fg(TONE[p.tone]) + p.text + RESET
+    colored += gap + fg(TONE.paceMark) + p.text + RESET
     plain += gap + p.text
   }
   return cell(colored, plain)
@@ -729,32 +732,23 @@ function markLine(pieces) {
 
 const partMark = (parts, label) => parts.find(p => p.label === label)?.mark
 
-// The header row: window names over their gauges, each with a triangle over
-// the cell where the first row's (claude) window time stands; "phiên này"
-// over the session block (a spanning cell, left out of the column widths).
-// The resets stay on each row, Claude and Codex reset apart.
-function headerCells(first) {
+// The line between the claude and codex rows. Over each gauge, the triangles
+// where the two windows' time stands (Claude and Codex reset apart), so one
+// line serves both rows; the window's name in its reset column, clear of the
+// triangles; "phiên này" heading the session block between its two lines (a
+// spanning cell, left out of the column widths).
+function markCells(first, second) {
   return [
     null,
-    markCell('5h', partMark(first, '5h')),
+    markGauge(partMark(first, '5h'), partMark(second, '5h')),
     null,
+    dimCell('5h'),
+    markGauge(partMark(first, 'week'), partMark(second, 'week')),
     null,
-    markCell('week', partMark(first, 'week')),
-    null,
-    null,
+    dimCell('week'),
     RULE_CELL,
     { ...dimCell('phiên này'), span: true },
   ]
-}
-
-// The line between the claude and codex rows: a triangle over the cell where
-// each codex window's time stands (codex resets at other times than claude);
-// null when neither window has one.
-function gapCells(second) {
-  const five = markCell(null, partMark(second, '5h'))
-  const week = markCell(null, partMark(second, 'week'))
-  if (!five && !week) return null
-  return [null, five, null, null, week, null, null, RULE_CELL]
 }
 
 // Spaces after each column and the right-aligned columns (the quota percents), the
@@ -885,18 +879,16 @@ function main(raw) {
   const cache = cachePart(state.cache, state.lastTtl, now)
   const claude = claudeParts(input, now)
   const codex = codexParts(state.codex, now)
-  const gap = gapCells(codex)
   const rows = [
-    headerCells(claude),
     [...quotaCells('claude', claude), RULE_CELL, ...contextCells(input.context_window)],
-    gap,
+    markCells(claude, codex),
     [...(codex.length ? quotaCells('codex', codex) : Array(7).fill(null)), RULE_CELL, ...cacheCells(cache)],
-  ].filter(Boolean)
+  ]
   const table = drawTable(rows)
 
   // The head beside the claude row, the workspace beside the codex row; the
-  // header row and the codex triangle line have nothing on the left.
-  const left = gap ? [null, head, null, workspace] : [null, head, workspace]
+  // triangle line between them has nothing on the left.
+  const left = [head, null, workspace]
   const leftWidth = Math.max(columns(head.plain), columns(workspace.plain))
   const rule = `${fg(TONE.divider)}│${RESET}`
   // Claude Code trims the spaces a line starts with, so a line with nothing on
