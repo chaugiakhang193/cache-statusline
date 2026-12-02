@@ -1,4 +1,4 @@
-export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | 'paceMark' | 'hidden' | 'claude' | 'codex' | QuotaTone | WindowTone
+export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | 'paceMark' | 'hidden' | 'commit' | 'claude' | 'codex' | QuotaTone | WindowTone
 
 // The gauges' ten levels, one per cell, yellow to red.
 export type QuotaTone = 'q1' | 'q2' | 'q3' | 'q4' | 'q5' | 'q6' | 'q7' | 'q8' | 'q9' | 'q10'
@@ -23,8 +23,8 @@ export type Cell = { gauge: Piece[]; percent: Piece; meta?: string; isSoon?: boo
 // One row of the usage table (Claude, Codex), columns 5h and week.
 export type UsageRow = { label: string; five: Cell | null; week: Cell | null }
 
-// The band: workspace columns and this session's (ctx, cache) on top; the
-// usage table under them.
+// The band: the workspace (folder, branch, last commit) on the left; this
+// session's context and cache, then the usage table, on the right.
 export type Band = { workspace: Part[]; usage: UsageRow[]; context: Cell | null; cache: Part | null }
 
 declare module 'claude-code' {

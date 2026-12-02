@@ -78,6 +78,8 @@ const TONE_COLOR: Record<Tone, Color> = {
   // cells that place it, drawn with zero alpha.
   paceMark: '#f8f8f2',
   hidden: 'rgba(0, 0, 0, 0)',
+  // The last commit's subject.
+  commit: '#f8f8f2',
   // The quota rows' names.
   claude: '#d97757',
   codex: '#8be9fd',
@@ -140,11 +142,11 @@ function clockLeft(ms: number): string {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
 }
 
-// Cells of the quota and the cache gauges. The band's 5h/week gauges are 20
-// cells (desktop only, to fill its width); ctx, the CLI and Codex keep 10.
+// Cells of the gauges. Every band gauge (5h, week, context, cache) has 20, so
+// the grid's gauges share one width; the CLI and Codex keep 10.
 const QUOTA_CELLS = 10
 const WINDOW_CELLS = 20
-const BAR_CELLS = 10
+const BAR_CELLS = 20
 const LEVEL_TONES: QuotaTone[] = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
 const WINDOW_TONES: WindowTone[] = [
   'w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10',
@@ -406,11 +408,12 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
   }
 }
 
-// The cache drains like the quota gauge fills: ten cells, one per tenth of the
-// lifetime left (6 minutes of 1h, 30 seconds of 5m), red right after a send,
-// stepping through the quota colours down to cyan in the last tenth; the clock
-// takes the same colour. Cold: an empty gauge and "cold".
-const CACHE_TONES: Tone[] = ['chill', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
+// The cache drains like the quota gauge fills: twenty cells, one per
+// twentieth of the lifetime left (3 minutes of 1h, 15 seconds of 5m), red
+// right after a send, stepping through the band's quota colours down to cyan
+// in the last tenth; the clock takes the same colour. Cold: an empty gauge and
+// "cold".
+const CACHE_TONES: Tone[] = ['chill', 'chill', ...WINDOW_TONES.slice(2)]
 
 function cacheGauge(left: number, ttlMs: number): Piece[] {
   const filled = Math.min(BAR_CELLS, Math.max(1, Math.ceil((left / ttlMs) * BAR_CELLS)))
@@ -452,6 +455,33 @@ async function syncPieces($: EngineInterface, root: string): Promise<Piece[]> {
     return pieces
   } catch {
     return []
+  }
+}
+
+// The last commit: subject (cut), short hash and how long ago; null when the
+// repository has none yet.
+const COMMIT_MAX = 40
+
+function ageText(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000))
+  if (minutes < 60) return `${minutes}p trước`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? `${hours}h trước` : `${Math.floor(hours / 24)} ngày trước`
+}
+
+async function commitPart($: EngineInterface, root: string, now: number): Promise<Part | null> {
+  try {
+    const { exitCode, stdout } = await $.process.run(['git', 'log', '-1', '--format=%h%x00%ct%x00%s'], {
+      cwd: root,
+      timeoutMs: 5_000,
+    })
+    if (exitCode !== 0) return null
+    const [hash, time, subject] = stdout.trim().split('\0')
+    if (!hash || !subject) return null
+    const meta = `${hash} · ${ageText(now - Number(time) * 1000)}`
+    return { label: 'commit', meta, pieces: [{ text: endCut(subject, COMMIT_MAX), tone: 'commit' }] }
+  } catch {
+    return null
   }
 }
 
@@ -577,10 +607,18 @@ async function workspaceParts($: EngineInterface, line: Line): Promise<Part[]> {
     if (diff.files) {
       const count = diff.files.length
       branchPieces.push(count > 0 ? { text: `±${count} file`, tone: 'changes' } : { text: 'sạch', tone: 'clean' })
+      // Lines not yet committed, where the diff counts them.
+      const added = diff.files.reduce((sum, f) => sum + f.added, 0)
+      const removed = diff.files.reduce((sum, f) => sum + f.removed, 0)
+      if (added + removed > 0) branchPieces.push({ text: `+${added} −${removed}`, tone: 'changes' })
     }
   } catch {}
   if (copy.vcs === 'git') branchPieces.push(...(await syncPieces($, copy.root)))
   parts.push({ label: 'branch', pieces: branchPieces })
+  if (copy.vcs === 'git') {
+    const commit = await commitPart($, copy.root, await $.clock.now())
+    if (commit) parts.push(commit)
+  }
   return parts
 }
 
@@ -636,7 +674,8 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
     // its tokens over the window; none before the first response.
     const ctx = usage.context
     if (typeof ctx?.percent === 'number') {
-      context = usageCell(Math.round(ctx.percent), `${tokensText(ctx.tokens ?? 0)}/${tokensText(ctx.window)}`)
+      const meta = `${tokensText(ctx.tokens ?? 0)}/${tokensText(ctx.window)}`
+      context = usageCell(Math.round(ctx.percent), meta, false, WINDOW_CELLS)
     }
     const five = rateLimits.find(r => r.kind === 'five_hour')
     const week = rateLimits.find(r => r.kind === 'seven_day')
@@ -791,21 +830,6 @@ export const register: Register = on => {
       <Text key={key} size="footnote" tabular color={color}>{text || ' '}</Text>
     )
 
-    const partColumn = (key: string, part: Part, grow = 0) => (
-      <Box key={key} flexDirection="column" flexGrow={grow}>
-        {caption('c', [part.label, part.meta].filter(Boolean).join(' · '))}
-        {pieceLine('v', part.pieces)}
-      </Box>
-    )
-    // One window (5h or week): gauge, percent right-aligned, then the reset.
-    // With `hasMark` (5h and week), a ▼ on the header line points at where the
-    // first row's (claude) window time stands. The second row (codex) resets
-    // at other times, so it gets its own ▼ on a line between the two rows,
-    // which also sets codex apart from claude. Every column takes that line
-    // (blank outside the gauges) so the rows stay level.
-    const second = usage[1]
-    const hasGap = second !== undefined && (second.five?.mark !== undefined || second.week?.mark !== undefined)
-    const withGap = <T,>(lines: T[], gap: T): T[] => (hasGap ? lines.flatMap((line, k) => (k === 1 ? [gap, line] : [line])) : lines)
     // A triangle line: the window's name and a ▼ over cell `mark`, floating
     // (position absolute) over `base`, which keeps the line's height. The name
     // starts the gauge; while the ▼ stands in its cells, the name slides left
@@ -820,7 +844,7 @@ export const register: Register = on => {
             {pieceLine('m', markPieces(mark, '▼'), false)}
           </Box>
         ) : null}
-        {mark === undefined || mark >= NAME_CELLS[name] ? (
+        {mark === undefined || mark >= (NAME_CELLS[name] ?? 0) ? (
           <Box position="absolute" top={0} left={0}>
             {caption('c', name)}
           </Box>
@@ -836,93 +860,103 @@ export const register: Register = on => {
         )}
       </Box>
     )
-    const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null, hasMark = false) => {
-      const first = usage[0]
-      const top = hasMark && first ? pick(first)?.mark : undefined
-      const between = hasMark && second ? pick(second)?.mark : undefined
-      return (
-      <Box key={key} flexDirection="row" columnGap="xs" flexShrink={0}>
-        <Box flexDirection="column">
-          {nameMark('h', header, top, caption('c', ' '))}
-          {withGap(
-            usage.map((row, k) => {
-              const cell = pick(row)
-              return cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted)
-            }),
-            hasMark ? nameMark('gap', header, between, plainLine('b', ' ', LABEL_COLOR)) : plainLine('gap', ' ', LABEL_COLOR),
-          )}
-        </Box>
-        <Box flexDirection="column" alignItems="flex-end">
-          {caption('c', ' ')}
-          {withGap(
-            usage.map((row, k) => {
-              const cell = pick(row)
-              return cell ? pieceLine(`p${k}`, [cell.percent]) : plainLine(`p${k}`, ' ', LABEL_COLOR)
-            }),
-            plainLine('gap', ' ', LABEL_COLOR),
-          )}
-        </Box>
-        <Box flexDirection="column">
-          {caption('c', ' ')}
-          {withGap(
-            usage.map((row, k) => {
-              const cell = pick(row)
-              return plainLine(`m${k}`, cell?.meta ?? '', cell?.isSoon ? TONE_COLOR.warn : LABEL_COLOR)
-            }),
-            plainLine('gap', ' ', LABEL_COLOR),
-          )}
-        </Box>
-      </Box>
-      )
-    }
 
-    // This session's own figures join the workspace on the top row: ctx (the
-    // context window the last request filled) and the prompt cache. The band
-    // is narrower than a terminal, so beside the quota table they squeezed its
-    // columns until the resets wrapped. "--" where there is nothing yet.
+    // This session's own figures head the grid: context (the share of the
+    // context window the last request filled) over the 5h columns, the prompt
+    // cache over the week columns. "--" where there is nothing yet.
     const dash: Piece = { text: '--', tone: 'muted' }
-    const sessionColumn = (key: string, label: string, pieces: Piece[]) => (
-      <Box key={key} flexDirection="column" flexShrink={0} flexGrow={1}>
-        {caption('c', label)}
-        {pieceLine('v', pieces, false)}
-      </Box>
-    )
-    const ctxPieces: Piece[] = context
-      ? [...context.gauge, context.percent, ...(context.meta ? [{ text: context.meta, tone: 'muted' as const }] : [])]
-      : [dash]
     const cacheLabel = cache ? [cache.label, cache.meta].filter(Boolean).join(' · ') : 'cache'
     const cachePieces: Piece[] = cache && cache.pieces.length > 0 ? cache.pieces : [dash]
+    type Lead = { label: string; gauge: Piece[]; percent?: Piece; meta?: string }
+    const contextLead: Lead = context
+      ? { label: 'context', gauge: context.gauge, percent: context.percent, meta: context.meta }
+      : { label: 'context', gauge: [dash] }
+    // The cache's clock (or "cold") stands in the percent column, level with
+    // the quota percents.
+    const cacheLead: Lead =
+      cachePieces.length > 1
+        ? { label: cacheLabel, gauge: cachePieces.slice(0, -1), percent: cachePieces[cachePieces.length - 1] }
+        : { label: cacheLabel, gauge: cachePieces }
 
-    // Top row: folder, branch, ctx, cache. Under it the account's quota table,
-    // which keeps the whole width, so its gauges and resets never wrap. Only
-    // the top row grows its columns (flexGrow) to fill the band; the table
-    // stays compact so 5h and week sit side by side as in the terminal.
-    const topRow = (
-      <Box key="top" flexDirection="row" columnGap="lg">
-        {workspace.map((part, i) => partColumn(`w${i}`, part, 1))}
-        {sessionColumn('ctx', 'context', ctxPieces)}
-        {sessionColumn('cache', cacheLabel, cachePieces)}
+    // One window (5h or week) as three columns: gauge, percent right-aligned,
+    // the reset. Each row is two lines: a caption line, then the figures. The
+    // first row is the session's (`lead`); each quota row's caption line holds
+    // the window's name and a ▼ where that row's window time stands (Claude
+    // and Codex reset apart). Every column takes every line, blank where it
+    // has nothing, so the rows stay level.
+    const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null, lead: Lead) => (
+      <Box key={key} flexDirection="row" columnGap="xs" flexShrink={0}>
+        <Box flexDirection="column">
+          {caption('lc', lead.label)}
+          {pieceLine('lv', lead.gauge, false)}
+          {usage.flatMap((row, k) => {
+            const cell = pick(row)
+            return [
+              nameMark(`c${k}`, header, cell?.mark, caption('b', ' ')),
+              cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted),
+            ]
+          })}
+        </Box>
+        <Box flexDirection="column" alignItems="flex-end">
+          {caption('lc', ' ')}
+          {lead.percent ? pieceLine('lv', [lead.percent]) : plainLine('lv', ' ', LABEL_COLOR)}
+          {usage.flatMap((row, k) => {
+            const cell = pick(row)
+            return [
+              caption(`c${k}`, ' '),
+              cell ? pieceLine(`p${k}`, [cell.percent]) : plainLine(`p${k}`, ' ', LABEL_COLOR),
+            ]
+          })}
+        </Box>
+        <Box flexDirection="column">
+          {caption('lc', ' ')}
+          {plainLine('lv', lead.meta ?? ' ', LABEL_COLOR)}
+          {usage.flatMap((row, k) => {
+            const cell = pick(row)
+            return [
+              caption(`c${k}`, ' '),
+              plainLine(`m${k}`, cell?.meta ?? '', cell?.isSoon ? TONE_COLOR.warn : LABEL_COLOR),
+            ]
+          })}
+        </Box>
       </Box>
     )
-    const table =
-      usage.length > 0 ? (
-        <Box key="table" flexDirection="row" columnGap="md">
-          <Box flexDirection="column" flexShrink={0}>
-            {caption('c', ' ')}
-            {withGap(
-              usage.map((row, k) => plainLine(`l${k}`, row.label, ROW_COLOR[row.label] ?? LABEL_COLOR)),
-              plainLine('gap', ' ', LABEL_COLOR),
-            )}
-          </Box>
-          {windowColumns('five', '5h', row => row.five, true)}
-          {windowColumns('week', 'week', row => row.week, true)}
+
+    // Left, where the work is: folder, branch, last commit, each named in a
+    // column of its own on the line of its figures, level with a grid row
+    // (context, claude, codex), as the quota rows are named; the caption line
+    // above stays blank but for a part's meta (the commit's hash and age). As
+    // wide as its text; the grid follows it. Right, how much is left: the
+    // session's context and cache, then one row per quota (claude, codex).
+    const left = (
+      <Box key="left" flexDirection="row" columnGap="md" flexShrink={1}>
+        <Box flexDirection="column" flexShrink={0}>
+          {workspace.flatMap((part, i) => [caption(`w${i}c`, ' '), plainLine(`w${i}l`, part.label ?? '', LABEL_COLOR)])}
         </Box>
-      ) : null
+        <Box flexDirection="column" flexShrink={1}>
+          {workspace.flatMap((part, i) => [caption(`w${i}c`, part.meta ?? ' '), pieceLine(`w${i}v`, part.pieces)])}
+        </Box>
+      </Box>
+    )
+    const grid = (
+      <Box key="grid" flexDirection="row" columnGap="md" flexShrink={0}>
+        <Box flexDirection="column" flexShrink={0}>
+          {caption('lc', ' ')}
+          {plainLine('lv', ' ', LABEL_COLOR)}
+          {usage.flatMap((row, k) => [
+            caption(`c${k}`, ' '),
+            plainLine(`l${k}`, row.label, ROW_COLOR[row.label] ?? LABEL_COLOR),
+          ])}
+        </Box>
+        {windowColumns('five', '5h', row => row.five, contextLead)}
+        {windowColumns('week', 'week', row => row.week, cacheLead)}
+      </Box>
+    )
 
     return (
-      <Box flexDirection="column" rowGap="xs">
-        {topRow}
-        {table}
+      <Box flexDirection="row" columnGap="lg">
+        {left}
+        {grid}
       </Box>
     )
   })

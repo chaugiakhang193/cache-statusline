@@ -54,8 +54,7 @@ my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱
   - Codex footer: `codex` on top, `claude` under it. Codex shows at most three footer lines and cuts the rest,
     so one line between the rows serves both: `▴` up at the cell for `codex` in its cyan, `▾` down at the cell
     for `claude` in its clay, and `⇕` in white for both when they share a cell. The name follows the leftmost triangle.
-  - Desktop band: a `▼` on the header row for `claude` and on a line of its own between the rows for `codex`,
-    each with the window's names.
+  - Desktop band: each quota row has a caption line of its own, with the window's names and a `▼` for that row.
 
   `▴`, `▾` and `⇕` have East Asian Width "N", one column in every terminal (`▼` and `▲` are ambiguous and take
   two where that counts as wide).
@@ -69,10 +68,11 @@ my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱
   a turn, so on its own it lags while Codex sits on a fresh thread or the quota is used elsewhere. The row is hidden
   when neither has anything.
 
-The desktop band shows the same data in two rows: on top the columns `folder`, `branch`, `context` and `cache`
-(the session's own figures sit here rather than beside the table: the band is narrower than a terminal, and there
-they squeezed the table until the resets wrapped); under them the quota table with the whole width. To fill that
-width the band's `5h` and `week` gauges have 20 cells (see Gauges), and the weekly reset shows the hour alone
+The desktop band lays the same data out in two halves, in rows of two lines: a caption line, then the figures.
+On the left, where the work is, each named on the line of its figures: `folder`, `branch` (with the lines not yet committed, `+84 −8`) and `commit` (short hash,
+how long ago, the subject). On the right, a grid of how much is left: `context` over the 5h columns and `cache`
+over the week columns, then the `claude` and `codex` quota rows. The left half is as wide as its text and the grid
+follows it, keeping its width, so the gauges and resets never wrap. Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the weekly reset shows the hour alone
 (`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10 cells and the minutes. The
 `cache` caption adds `· 5m` only when the cache lives 5 minutes.
 
@@ -101,7 +101,7 @@ yellow through orange to red:
 At 0–5% no cell lights and the percent is white (`#f8f8f2`); empty cells are `#44475a`. The cache gauge keeps its
 own rule (below): it is a countdown, where an empty bar must mean cold and every cell lasts the same time.
 
-**Desktop band, 5h and week.** 20 cells of 5%, and cell n lights once the percent reaches `5n`:
+**Desktop band, 5h, week and context.** 20 cells of 5%, and cell n lights once the percent reaches `5n`:
 `floor(percent / 5)` cells, so 64% lights twelve, 65–69% thirteen, 70% fourteen, and 100% fills the bar; up to 4%
 lights none. Their colour has twenty levels, one per cell, the ten above interpolated evenly (level 1 = `#ffe066`,
 level 20 = `#ff3b3b`): the lit cells and the percent take the colour of the last lit cell, so colour and cells change
@@ -115,7 +115,8 @@ together at every 5% step.
 **Context.** The same 10-cell gauge, rule and colours as the quota, for the share of the context window the last
 request filled, then its tokens over the window (`74K/200K`); `--` before the first response.
 
-**Cache.** A 10-cell gauge that drains one cell per tenth of the lifetime left (6 minutes of 1h, 30 seconds of 5m), with a
+**Cache.** A 10-cell gauge (20 on the band, 3 minutes of 1h or 15 seconds of 5m each, the clock in the percent
+column) that drains one cell per tenth of the lifetime left (6 minutes of 1h, 30 seconds of 5m), with a
 `mm:ss` countdown in the same colour: red right after a send, stepping down through the quota colours, cyan in the
 last tenth. The lifetime follows the clock: `1h`, `5m`, or `~5m` when the reply did not say which one it wrote.
 
