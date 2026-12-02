@@ -39,6 +39,7 @@ const QUOTA_CELLS = 10
 const TITLE_MAX = 24
 const FOLDER_MAX = 22
 const BRANCH_MAX = 20
+const COMMIT_MAX = 40
 const DAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 const CLAUDE_LIMITS_FILE = path.join(os.tmpdir(), 'cache-statusline-cli', 'claude-limits.json')
 const SESSIONS_DIR = path.join(os.homedir(), '.codex', 'sessions')
@@ -82,6 +83,8 @@ const TONE = {
   q10: '#ff3b3b',
   // The ⇕ where both rows' pace triangles share a cell.
   paceMark: '#f8f8f2',
+  // The last commit's subject.
+  commit: '#f8f8f2',
   // The quota rows' names.
   claude: '#d97757',
   codex: '#8be9fd',
@@ -366,7 +369,28 @@ async function readGit(cwd) {
     const [behind = 0, ahead = 0] = counts.split(/\s+/).map(Number)
     Object.assign(info, { hasUpstream: true, ahead, behind })
   }
+  const commit = await run(['log', '-1', '--format=%h%n%ct%n%s'], root)
+  if (commit) {
+    const [hash, time, subject] = commit.split('\n')
+    if (hash && subject) info.commit = { hash, at: Number(time) * 1000, subject }
+  }
   return info
+}
+
+function ageText(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000))
+  if (minutes < 60) return `${minutes}p trước`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? `${hours}h trước` : `${Math.floor(hours / 24)} ngày trước`
+}
+
+// "84e508f · 5p trước · subject", the subject cut so the whole stays within
+// COMMIT_MAX; null with no commit.
+function commitPart(commit, now) {
+  if (!commit) return null
+  const age = ageText(now - commit.at)
+  const room = COMMIT_MAX - commit.hash.length - age.length - 6
+  return row(1, [dim(commit.hash), DOT, dim(age), DOT, text(cut(commit.subject, room, false), TONE.commit)])
 }
 
 // The last result for this folder, refreshed in the background once stale.
@@ -682,7 +706,8 @@ function render(state) {
     if (effort) head.push(dim(`(${effort})`))
   }
   const cwd = thread.workspace?.cwd
-  const info = [head.length ? row(1, head) : null, cwd ? workspacePart(gitInfo(cwd, now)) : null].filter(Boolean)
+  const git = cwd ? gitInfo(cwd, now) : null
+  const info = [head.length ? row(1, head) : null, git ? workspacePart(git) : null].filter(Boolean)
 
   const claude = claudeWindows(now)
   const codex = codexWindows(state?.account, now)
@@ -698,9 +723,9 @@ function render(state) {
     markCells(codex, claude),
     [...(claude ? quotaCells('claude', claude.five, claude.week) : empty), RULE_CELL, ...cacheLine],
   ])
-  // The head beside the codex row, the workspace beside the claude row; the
-  // triangle line between them has nothing on the left.
-  const left = [info[0], null, info[1]]
+  // The head beside the codex row, the last commit beside the triangle line,
+  // the workspace beside the claude row.
+  const left = [info[0], commitPart(git?.commit, now), info[1]]
   const leftWidth = Math.max(0, ...left.map(treeWidth))
   const lines = laid.map(({ items, lead }, i) => {
     // An empty leaf carries the lead, since Codex trims spaces inside leaves.

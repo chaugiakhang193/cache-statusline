@@ -13,9 +13,9 @@ The terminal status line and the Codex footer hold the same rows, the pace trian
 triangle). Terminal status line, four lines:
 
 ```
-                                           │       5h ▾                        week  ▾                  │ phiên này
+84e508f · 5p trước                         │       5h ▾                        week  ▾                  │ phiên này
 Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
-                                           │         5h     ▾                week ▾                     │
+9. feat(statusline): let the window names… │         5h     ▾                week ▾                     │
 my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
 
@@ -23,14 +23,15 @@ Codex footer, three lines, Codex's own row on top:
 
 ```
 Đánh giá tốc độ giảm cân · GPT-6.2-Sol (high) │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
-                                              │       5h ▴     ▾                week ⇕                     │ phiên này
+84e508f · 5p trước · 9. feat(statusline)…     │       5h ▴     ▾                week ⇕                     │ phiên này
 my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
 
 - **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
   (repository-relative), branch, changed-file count (`±n file` / `sạch`) and commits ahead of / behind the upstream
-  (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the two quota rows,
-  the triangle lines stay blank; both left parts are padded to one width so the rule and the
+  (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the two quota rows;
+  the last commit (`84e508f · 5p trước` and its subject, cut to 40 characters) takes the triangle lines, on two
+  lines in the terminal and one in the Codex footer. The left parts are padded to one width so the rule and the
   table line up.
 - **Folder follows the work:** the folder and branch belong to the repository the session's file tools (Read,
   Edit, Write, NotebookEdit, Grep, Glob) reached into last, not only the folder the session was opened in. Opened

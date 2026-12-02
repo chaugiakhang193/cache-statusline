@@ -70,6 +70,8 @@ const TONE = {
   q10: '#ff3b3b',
   // The pace triangles over the quota rows.
   paceMark: '#f8f8f2',
+  // The last commit's subject.
+  commit: '#f8f8f2',
   // The quota rows' names.
   claude: '#d97757',
   codex: '#8be9fd',
@@ -264,6 +266,40 @@ function workspaceParts(cwd, activeRoot) {
 
   parts.push({ label: 'branch', pieces })
   return parts
+}
+
+// The last commit: short hash, when (ms) and subject; null when the folder is
+// not in a repository or the repository has no commit yet.
+function lastCommit(cwd, activeRoot) {
+  try {
+    const [hash, time, subject] = git(['log', '-1', '--format=%h%n%ct%n%s'], activeRoot || cwd).split('\n')
+    return hash && subject ? { hash, at: Number(time) * 1000, subject } : null
+  } catch {
+    return null
+  }
+}
+
+function ageText(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000))
+  if (minutes < 60) return `${minutes}p trước`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? `${hours}h trước` : `${Math.floor(hours / 24)} ngày trước`
+}
+
+const COMMIT_MAX = 40
+
+// The commit for the left column, { plain, colored } or null: "84e508f · 5p
+// trước" in grey and the subject (cut) as two lines, or on one line when the
+// table has only one free line beside it.
+function commitLines(commit, now, isOneLine) {
+  if (!commit) return [null, null]
+  const head = `${commit.hash} · ${ageText(now - commit.at)}`
+  const subject = endCut(commit.subject, isOneLine ? COMMIT_MAX - [...head].length - 3 : COMMIT_MAX)
+  const headLine = { plain: head, colored: fg(TONE.label) + head + RESET }
+  const subjectLine = { plain: subject, colored: fg(TONE.commit) + subject + RESET }
+  if (!isOneLine) return [headLine, subjectLine]
+  const dot = ' · '
+  return [{ plain: head + dot + subject, colored: headLine.colored + fg(TONE.divider) + dot + RESET + subjectLine.colored }, null]
 }
 
 // ---------- files ----------
@@ -856,6 +892,7 @@ function main(raw) {
     } catch {
       state.workspace = []
     }
+    state.commit = lastCommit(cwd, state.activeRoot)
     try {
       state.codex = readCodex(state.codex, now)
     } catch {}
@@ -914,9 +951,11 @@ function main(raw) {
   ]
   const table = drawTable(rows)
 
-  // The head beside the claude row, the workspace beside the codex row; the
-  // triangle lines have nothing on the left.
-  const left = gap ? [null, head, null, workspace] : [null, head, workspace]
+  // The head beside the claude row, the workspace beside the codex row.
+  // The last commit takes the free lines: over the head, and beside codex's
+  // triangle line when there is one.
+  const [commitTop, commitBelow] = commitLines(state.commit, now, !gap)
+  const left = gap ? [commitTop, head, commitBelow, workspace] : [commitTop, head, workspace]
   const leftWidth = Math.max(columns(head.plain), columns(workspace.plain))
   const rule = `${fg(TONE.divider)}│${RESET}`
   // Claude Code trims the spaces a line starts with, so a line with nothing on
