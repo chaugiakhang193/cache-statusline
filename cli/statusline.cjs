@@ -694,12 +694,12 @@ function sessionCells(label, gauge, value, meta) {
 // request filled, coloured like the quota; "--" before the first response.
 function contextCells(window) {
   const percent = window?.used_percentage
-  if (typeof percent !== 'number') return [dimCell('ctx'), cell(fg(TONE.muted) + '--' + RESET, '--'), null, null]
+  if (typeof percent !== 'number') return [dimCell('context'), cell(fg(TONE.muted) + '--' + RESET, '--'), null, null]
   const pieces = usagePieces(Math.round(percent))
   const value = pieces.pop()
   const size = window.context_window_size
   const meta = size ? `${tokensText(window.total_input_tokens ?? 0)}/${tokensText(size)}` : null
-  return sessionCells('ctx', pieces, value, meta)
+  return sessionCells('context', pieces, value, meta)
 }
 
 // "cache ▰▰▰▱▱▱▱▱▱▱ 34:10 1h" / "▱▱▱▱▱▱▱▱▱▱ cold" / "--".

@@ -12,9 +12,9 @@ drawn in three places from one folder:
 The terminal status line and the Codex footer look the same, three lines:
 
 ```
-Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h   │ ctx   ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h   │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
                                            │            ▾  ▴    5h                ⇕     week     │ phiên này
-my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18  │ cache ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
+my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18  │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
 
 - **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
@@ -29,7 +29,8 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   repository (downloads, temp files) leave it where it was; shell commands are not parsed. With no repository
   touched yet it shows the session folder, as before. (Claude terminal line and desktop band.)
 - **Middle:** the account's quota table, one row per tool (`claude` in clay `#d97757`, `codex` in cyan
-  `#8be9fd`, the same on the desktop band) and one column per window: gauge, percent (right-aligned) and the reset (`còn 1h07` for the 5-hour window,
+  `#8be9fd`, the same on the desktop band) and one column per window: gauge, percent (right-aligned) and the
+  reset (`còn 1h07` for the 5-hour window,
   `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
   because Claude and Codex reset at different times.
 - **Pace triangle:** one line between the two rows marks where each window's time stands, the share an even pace
@@ -40,18 +41,19 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   footer whole: Codex shows at most three footer lines and cuts the rest. The three glyphs have East Asian Width
   "N", one column in every terminal (`▼` and `▲` are ambiguous and take two where that counts as wide). The
   desktop band keeps a header row and a line of its own per row, drawn as `▼`.
-- **Right, after a rule:** `phiên này`, what belongs to the session in front of you only. In Claude: `ctx`, the
+- **Right, after a rule:** `phiên này`, what belongs to the session in front of you only. In Claude: `context`, the
   share of the context window the last request filled, with its tokens over the window, and `cache`, the prompt
-  cache countdown. In the Codex footer: the displayed thread's `ctx` and `cache` (Claude's cache means nothing
+  cache countdown. In the Codex footer: the displayed thread's `context` and `cache` (Claude's cache means nothing
   there).
 - **Codex** quota is read from the newest `~/.codex/sessions/**/rollout-*.jsonl` (the footer gets it from Codex's
   own snapshot); the row is hidden when no rollout from the last 7 days is found.
 
-The desktop band shows the same data in two rows: on top the columns `folder`, `branch`, `ctx` and `cache · 1h`
+The desktop band shows the same data in two rows: on top the columns `folder`, `branch`, `context` and `cache`
 (the session's own figures sit here rather than beside the table: the band is narrower than a terminal, and there
 they squeezed the table until the resets wrapped); under them the quota table with the whole width. To fill that
 width the band's `5h` and `week` gauges have 20 cells (see Gauges), and the weekly reset shows the hour alone
-(`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10 cells and the minutes.
+(`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10 cells and the minutes. The
+`cache` caption adds `· 5m` only when the cache lives 5 minutes.
 
 Labels are in Vietnamese and the colours follow the Dracula palette.
 
@@ -148,7 +150,7 @@ In `~/.claude/settings.json`:
 **Custom status line**) and draws the three lines above: the Codex quota from Codex's own snapshot, Claude's quota
 from the file the terminal status line and the desktop band leave in `%TEMP%/cache-statusline-cli/`, and the
 thread's context and cache from its rollout (`rollout-<time>-<thread id>.jsonl`, the last `token_count` record,
-re-read only when the file grows): `ctx` is `last_token_usage.total_tokens` over `model_context_window`, and the
+re-read only when the file grows): `context` is `last_token_usage.total_tokens` over `model_context_window`, and the
 cache counts 30 minutes from that record's `timestamp` (the end of the last response), on the same 10-cell gauge
 as Claude's, so one cell per 3 minutes. A thread with no turn yet has no rollout and shows `--`.
 A wide footer can put the lines side by side; a narrow one wraps them and keeps the columns.

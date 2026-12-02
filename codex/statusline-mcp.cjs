@@ -542,7 +542,7 @@ function cacheCells(at, now) {
 // "--" before the thread's first turn.
 function sessionLines(ctx, now) {
   const label = name => cell(dim(name), name)
-  if (!ctx) return [[label('ctx'), label('--'), null], [label('cache'), label('--'), null]]
+  if (!ctx) return [[label('context'), label('--'), null], [label('cache'), label('--'), null]]
   const percent = Math.round((ctx.tokens / ctx.window) * 100)
   const tone = usageTone(percent)
   const filled = filledCells(percent)
@@ -551,7 +551,7 @@ function sessionLines(ctx, now) {
     filled < QUOTA_CELLS ? text('▱'.repeat(QUOTA_CELLS - filled), TONE.track) : null,
   ])
   return [
-    [label('ctx'), cell(gauge, '▰'.repeat(QUOTA_CELLS)), cell(text(`${percent}%`, tone), `${percent}%`)],
+    [label('context'), cell(gauge, '▰'.repeat(QUOTA_CELLS)), cell(text(`${percent}%`, tone), `${percent}%`)],
     [label('cache'), ...cacheCells(ctx.at, now)],
   ]
 }

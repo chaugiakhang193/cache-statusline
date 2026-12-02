@@ -400,9 +400,9 @@ function cachePart(line: Line, now: number): Part {
   if (line.cacheAt === null) return { label: 'cache', pieces: [{ text: '--', tone: 'muted' }] }
   if (line.isCacheEmpty) return { label: 'cache', meta: 'không ghi', pieces: COLD_PIECES }
   // Lifetime unknown (provider did not report it): assume the shorter one and
-  // mark it as approximate.
+  // mark it as approximate. The usual 1h needs no mention; 5m does.
   const ttl = line.cacheTtl ?? '5m'
-  const meta = line.cacheTtl ? ttl : `~${ttl}`
+  const meta = line.cacheTtl === '1h' ? undefined : line.cacheTtl ? ttl : `~${ttl}`
   const left = line.cacheAt + TTL_MS[ttl] - now
   if (left <= 0) return { label: 'cache', meta, pieces: COLD_PIECES }
   return { label: 'cache', meta, pieces: cacheGauge(left, TTL_MS[ttl]) }
@@ -854,7 +854,7 @@ export const register: Register = on => {
     const topRow = (
       <Box key="top" flexDirection="row" columnGap="lg">
         {workspace.map((part, i) => partColumn(`w${i}`, part, 1))}
-        {sessionColumn('ctx', 'ctx', ctxPieces)}
+        {sessionColumn('ctx', 'context', ctxPieces)}
         {sessionColumn('cache', cacheLabel, cachePieces)}
       </Box>
     )
