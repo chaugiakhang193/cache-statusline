@@ -28,8 +28,8 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   repository outside the session folder reads `<parent>/<repo>`. The leading part is dimmed. Paths outside any
   repository (downloads, temp files) leave it where it was; shell commands are not parsed. With no repository
   touched yet it shows the session folder, as before. (Claude terminal line and desktop band.)
-- **Middle:** the account's quota table, one row per tool (`claude`, `codex`)
-  and one column per window: gauge, percent (right-aligned) and the reset (`còn 1h07` for the 5-hour window,
+- **Middle:** the account's quota table, one row per tool (`claude` in clay `#d97757`, `codex` in cyan
+  `#8be9fd`, the same on the desktop band) and one column per window: gauge, percent (right-aligned) and the reset (`còn 1h07` for the 5-hour window,
   `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
   because Claude and Codex reset at different times.
 - **Pace triangle:** one line between the two rows marks where each window's time stands, the share an even pace

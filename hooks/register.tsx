@@ -76,6 +76,9 @@ const TONE_COLOR: Record<Tone, Color> = {
   // cells that place it, drawn with zero alpha.
   paceMark: '#f8f8f2',
   hidden: 'rgba(0, 0, 0, 0)',
+  // The quota rows' names.
+  claude: '#d97757',
+  codex: '#8be9fd',
   // Ten levels, one per gauge cell, yellow to red in even steps; the quota
   // gauge uses all ten, the cache gauge q2..q10 and chill.
   q1: '#ffe066',
@@ -112,6 +115,8 @@ const TONE_COLOR: Record<Tone, Color> = {
   w20: '#ff3b3b',
 }
 const LABEL_COLOR: Color = '#6272a4'
+// The quota rows' names, the same in the terminal status line and the Codex footer.
+const ROW_COLOR: Record<string, Color> = { claude: TONE_COLOR.claude, codex: TONE_COLOR.codex }
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -859,7 +864,7 @@ export const register: Register = on => {
           <Box flexDirection="column" flexShrink={0}>
             {caption('c', ' ')}
             {withGap(
-              usage.map((row, k) => plainLine(`l${k}`, row.label, LABEL_COLOR)),
+              usage.map((row, k) => plainLine(`l${k}`, row.label, ROW_COLOR[row.label] ?? LABEL_COLOR)),
               plainLine('gap', ' ', LABEL_COLOR),
             )}
           </Box>

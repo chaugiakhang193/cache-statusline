@@ -82,6 +82,9 @@ const TONE = {
   q10: '#ff3b3b',
   // The pace triangles between the quota rows.
   paceMark: '#f8f8f2',
+  // The quota rows' names.
+  claude: '#d97757',
+  codex: '#8be9fd',
 }
 
 const FIVE_HOUR_MS = 5 * 3_600_000
@@ -189,11 +192,11 @@ function width(content) {
 
 const cell = (node, content) => ({ node, content })
 
-// One quota row's cells in column order: name, then per window gauge, percent,
-// reset; null where there is nothing to draw. The window names sit on the
-// triangle line between the rows.
+// One quota row's cells in column order: name (in the row's colour), then per
+// window gauge, percent, reset; null where there is nothing to draw. The
+// window names sit on the triangle line between the rows.
 function quotaCells(name, five, week) {
-  const cells = [cell(dim(name), name)]
+  const cells = [cell(text(name, TONE[name]), name)]
   for (const w of [five, week]) {
     if (!w) {
       cells.push(cell(dim('–'), '–'), null, null)

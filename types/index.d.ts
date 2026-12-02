@@ -1,4 +1,4 @@
-export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | 'paceMark' | 'hidden' | QuotaTone | WindowTone
+export type Tone = 'folder' | 'branch' | 'changes' | 'clean' | 'ahead' | 'behind' | 'time' | 'ok' | 'warn' | 'bad' | 'muted' | 'warm' | 'cooling' | 'cold' | 'track' | 'chill' | 'paceMark' | 'hidden' | 'claude' | 'codex' | QuotaTone | WindowTone
 
 // The gauges' ten levels, one per cell, yellow to red.
 export type QuotaTone = 'q1' | 'q2' | 'q3' | 'q4' | 'q5' | 'q6' | 'q7' | 'q8' | 'q9' | 'q10'
