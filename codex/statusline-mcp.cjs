@@ -80,7 +80,7 @@ const TONE = {
   q8: '#ff663d',
   q9: '#ff503c',
   q10: '#ff3b3b',
-  // The pace triangles between the quota rows.
+  // The ⇕ where both rows' pace triangles share a cell.
   paceMark: '#f8f8f2',
   // The quota rows' names.
   claude: '#d97757',
@@ -91,8 +91,8 @@ const FIVE_HOUR_MS = 5 * 3_600_000
 const WEEK_MS = 7 * 86_400_000
 // Narrow glyphs, East Asian Width "N", one column in every terminal (U+25BC ▼
 // and U+25B2 ▲ are "A" and take two where ambiguous width counts as wide):
-// ▴ points up at the claude row, ▾ down at the codex row, ⇕ at both when the
-// two windows stand on one cell.
+// ▴ points up at the claude row, ▾ down at the codex row, each in its row's
+// colour; ⇕, in neither, at both when the two windows stand on one cell.
 const PACE_UP = '▴'
 const PACE_DOWN = '▾'
 const PACE_BOTH = '⇕'
@@ -194,7 +194,8 @@ const cell = (node, content) => ({ node, content })
 
 // One quota row's cells in column order: name (in the row's colour), then per
 // window gauge, percent, reset; null where there is nothing to draw. The
-// window names sit on the triangle line between the rows.
+// window names sit on the triangle line between the rows, before the
+// triangles.
 function quotaCells(name, five, week) {
   const cells = [cell(text(name, TONE[name]), name)]
   for (const w of [five, week]) {
@@ -216,41 +217,53 @@ function quotaCells(name, five, week) {
 
 const RULE_CELL = cell(RULE, '│')
 
-// The triangles over one window's gauge: ▴ at the cell where claude's window
-// time stands, ▾ at codex's, ⇕ where both stand on one cell; null when the
-// window has neither. `offset`: columns into the gauge where the first leaf
-// starts, since Codex trims the spaces a leaf starts with.
-function markGauge(up, down) {
+// One window's cell on the triangle line: its name, then ▴ at the cell where
+// claude's window time stands and ▾ at codex's, ⇕ where both stand on one
+// cell. The name starts the gauge; while a triangle stands in its cells, the
+// name slides left with the leftmost one, one space before it, past the
+// gauge's start if need be, so the two keep one gap and the name never jumps.
+// `offset`: columns from the gauge's start to the name, negative left of it.
+// Codex trims the spaces in a leaf, so the gaps are rows' gaps.
+function nameMarkCell(name, up, down) {
   const marks = []
-  if (up !== undefined && up === down) marks.push({ text: PACE_BOTH, at: up })
+  if (up !== undefined && up === down) marks.push({ text: PACE_BOTH, at: up, color: TONE.paceMark })
   else {
-    if (up !== undefined) marks.push({ text: PACE_UP, at: up })
-    if (down !== undefined) marks.push({ text: PACE_DOWN, at: down })
+    if (up !== undefined) marks.push({ text: PACE_UP, at: up, color: TONE.claude })
+    if (down !== undefined) marks.push({ text: PACE_DOWN, at: down, color: TONE.codex })
   }
-  if (marks.length === 0) return null
-  const [a, b] = marks.sort((x, y) => x.at - y.at)
-  if (!b) return { ...cell(text(a.text, TONE.paceMark), a.text), offset: a.at }
-  const gap = b.at - a.at - 1
-  const node = row(gap, [text(a.text, TONE.paceMark), text(b.text, TONE.paceMark)])
-  return { ...cell(node, a.text + ' '.repeat(gap) + b.text), offset: a.at }
+  marks.sort((x, y) => x.at - y.at)
+  const offset = marks.length ? Math.min(0, marks[0].at - 1 - name.length) : 0
+  let node = dim(name)
+  let content = name
+  let end = offset + name.length
+  const tail = marks.reduceRight((rest, m, i) => {
+    const leaf = text(m.text, m.color)
+    if (!rest) return leaf
+    return row(marks[i + 1].at - m.at - 1, [leaf, rest])
+  }, null)
+  for (const m of marks) {
+    content += ' '.repeat(m.at - end) + m.text
+    end = m.at + 1
+  }
+  if (tail) node = row(marks[0].at - offset - name.length, [node, tail])
+  return { ...cell(node, content), offset }
 }
 
-// The line between the claude and codex rows. Over each gauge, the triangles
-// where the two windows' time stands (Claude and Codex reset apart), so one
-// line serves both rows within Codex's three footer lines; the window's name
-// in its reset column, clear of the triangles; "phiên này" heading the
-// session block between its two lines (a spanning cell, left out of the
-// column widths).
+// The line between the claude and codex rows. Over each gauge, the window's
+// name and the triangles where the two windows' time stands (Claude and Codex
+// reset apart), so one line serves both rows within Codex's three footer
+// lines; "phiên này" heading the session block between its two lines (a
+// spanning cell, left out of the column widths).
 function markCells(first, second) {
   const session = { ...cell(dim('phiên này'), 'phiên này'), span: true }
   return [
     null,
-    markGauge(first?.five?.mark, second?.five?.mark),
+    nameMarkCell('5h', first?.five?.mark, second?.five?.mark),
     null,
-    cell(dim('5h'), '5h'),
-    markGauge(first?.week?.mark, second?.week?.mark),
     null,
-    cell(dim('week'), 'week'),
+    nameMarkCell('week', first?.week?.mark, second?.week?.mark),
+    null,
+    null,
     RULE_CELL,
     session,
   ]

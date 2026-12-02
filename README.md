@@ -9,18 +9,28 @@ drawn in three places from one folder:
 | Terminal status line | `cli/statusline.cjs` | Under the prompt of a terminal `claude` session |
 | Codex footer | `codex/statusline-mcp.cjs` | The Codex CLI footer (Custom status line) |
 
-The terminal status line and the Codex footer look the same, three lines:
+The terminal status line and the Codex footer hold the same rows, the pace triangles laid out apart (see Pace
+triangle). Terminal status line, four lines:
 
 ```
-Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h   │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
-                                           │            ▾  ▴    5h                ⇕     week     │ phiên này
-my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18  │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
+                                           │       5h ▾                        week  ▾                  │ phiên này
+Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+                                           │         5h     ▾                week ▾                     │
+my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
+```
+
+Codex footer, three lines:
+
+```
+Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+                                           │       5h ▴     ▾                week ⇕                     │ phiên này
+my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
 
 - **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
   (repository-relative), branch, changed-file count (`±n file` / `sạch`) and commits ahead of / behind the upstream
   (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the `claude` and
-  `codex` rows, the triangle line between them stays blank; both left parts are padded to one width so the rule and the
+  `codex` rows, the triangle line stays blank; both left parts are padded to one width so the rule and the
   table line up.
 - **Folder follows the work:** the folder and branch belong to the repository the session's file tools (Read,
   Edit, Write, NotebookEdit, Grep, Glob) reached into last, not only the folder the session was opened in. Opened
@@ -33,14 +43,21 @@ my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱
   reset (`còn 1h07` for the 5-hour window,
   `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
   because Claude and Codex reset at different times.
-- **Pace triangle:** one line between the two rows marks where each window's time stands, the share an even pace
-  would have used by now; lit cells past it are use ahead of that pace. Over each gauge, `▴` points up at the
-  cell for `claude`, `▾` down at the cell for `codex`, and `⇕` stands for both when the two windows share a
-  cell; all three in white. The window's name (`5h`, `week`) sits in the reset column of that line, clear of the
-  triangles, and `phiên này` heads the session block between its two lines. One shared line keeps the Codex
-  footer whole: Codex shows at most three footer lines and cuts the rest. The three glyphs have East Asian Width
-  "N", one column in every terminal (`▼` and `▲` are ambiguous and take two where that counts as wide). The
-  desktop band keeps a header row and a line of its own per row, drawn as `▼`.
+- **Pace triangle:** marks where a window's time stands, the share an even pace would have used by now; lit cells
+  past it are use ahead of that pace. Each gauge has the window's name (`5h`, `week`) on the triangle line,
+  starting the gauge; while a triangle stands in the name's cells, the name slides left with it, one space before
+  it, past the gauge's start if need be, so the two always keep one gap and the name never jumps.
+  - Terminal: a header line above the rows, with `▾` in white over the cell for `claude` and `phiên này` over the
+    session block, and a line of its own between the rows with `▾` over the cell for `codex` (left out while no
+    codex window has one).
+  - Codex footer: Codex shows at most three footer lines and cuts the rest, so one line between the rows serves
+    both: `▴` up at the cell for `claude` in its clay, `▾` down at the cell for `codex` in its cyan, and `⇕` in
+    white for both when they share a cell. The name follows the leftmost triangle.
+  - Desktop band: a `▼` on the header row for `claude` and on a line of its own between the rows for `codex`,
+    each with the window's names.
+
+  `▴`, `▾` and `⇕` have East Asian Width "N", one column in every terminal (`▼` and `▲` are ambiguous and take
+  two where that counts as wide).
 - **Right, after a rule:** `phiên này`, what belongs to the session in front of you only. In Claude: `context`, the
   share of the context window the last request filled, with its tokens over the window, and `cache`, the prompt
   cache countdown. In the Codex footer: the displayed thread's `context` and `cache` (Claude's cache means nothing

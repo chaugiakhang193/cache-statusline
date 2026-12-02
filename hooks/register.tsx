@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Color, EngineInterface, Register, VcsDetectResult } from 'claude-code'
+import type { Color, EngineInterface, Register, RenderNode, VcsDetectResult } from 'claude-code'
 
 import type { Band, Cell, Part, Piece, QuotaTone, Tone, UsageRow, WindowTone } from '../types'
 
@@ -200,9 +200,10 @@ function usageCell(percent: number, meta?: string, isSoon = false, cells = QUOTA
   return { gauge, percent: { text: `${percent}%`, tone }, meta, isSoon, mark }
 }
 
-// Gauge cells a window's name ("week") covers on the header line, with room
-// to spare: the caption text is smaller than the gauge cells.
-const HEADER_NAME_CELLS = 4
+// Gauge cells a window's name covers on a triangle line, with room to spare:
+// the caption text is smaller than the gauge cells. A triangle short of that
+// takes the name's place, and the name moves before it.
+const NAME_CELLS: Record<string, number> = { '5h': 2, week: 4 }
 
 // A triangle line for a gauge: `mark` gauge cells drawn fully transparent, so
 // they take the cells' exact width, then the triangle over cell `mark`.
@@ -772,38 +773,57 @@ export const register: Register = on => {
     )
     // One window (5h or week): gauge, percent right-aligned, then the reset.
     // With `hasMark` (5h and week), a ▼ on the header line points at where the
-    // first row's (claude) window time stands. It floats over the header
-    // (position absolute) so the header keeps its height. While the ▼ stands
-    // over the cells the window's name takes, the name moves to the header's
-    // right end, so the two never overlap. The second row (codex) resets at
-    // other times, so it gets its own ▼ on a line between the two rows, which
-    // also sets codex apart from claude. Every column takes that line (blank
-    // outside the gauges) so the rows stay level.
+    // first row's (claude) window time stands. The second row (codex) resets
+    // at other times, so it gets its own ▼ on a line between the two rows,
+    // which also sets codex apart from claude. Every column takes that line
+    // (blank outside the gauges) so the rows stay level.
     const second = usage[1]
     const hasGap = second !== undefined && (second.five?.mark !== undefined || second.week?.mark !== undefined)
     const withGap = <T,>(lines: T[], gap: T): T[] => (hasGap ? lines.flatMap((line, k) => (k === 1 ? [gap, line] : [line])) : lines)
+    // A triangle line: the window's name and a ▼ over cell `mark`, floating
+    // (position absolute) over `base`, which keeps the line's height. The name
+    // starts the gauge; while the ▼ stands in its cells, the name slides left
+    // with it, ending one gap before it, past the gauge's start if need be:
+    // a zero-width box just before the ▼ holds the name right-aligned to it,
+    // so the gap stays one step whatever width the caption text takes.
+    const nameMark = (key: string, name: string, mark: number | undefined, base: RenderNode) => (
+      <Box key={key} position="relative">
+        {base}
+        {mark !== undefined ? (
+          <Box position="absolute" top={0} left={0}>
+            {pieceLine('m', markPieces(mark, '▼'), false)}
+          </Box>
+        ) : null}
+        {mark === undefined || mark >= NAME_CELLS[name] ? (
+          <Box position="absolute" top={0} left={0}>
+            {caption('c', name)}
+          </Box>
+        ) : (
+          <Box position="absolute" top={0} left={0} flexDirection="row">
+            {mark > 0 ? pieceLine('h', [{ text: '▰'.repeat(mark), tone: 'hidden' }], false) : null}
+            <Box position="relative" width={0}>
+              <Box position="absolute" top={0} right={0} paddingRight="xs">
+                {caption('c', name)}
+              </Box>
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
     const windowColumns = (key: string, header: string, pick: (row: UsageRow) => Cell | null, hasMark = false) => {
       const first = usage[0]
       const top = hasMark && first ? pick(first)?.mark : undefined
       const between = hasMark && second ? pick(second)?.mark : undefined
-      const isNameRight = top !== undefined && top < HEADER_NAME_CELLS
       return (
       <Box key={key} flexDirection="row" columnGap="xs" flexShrink={0}>
         <Box flexDirection="column">
-          <Box key="h" position="relative" flexDirection="row" justifyContent={isNameRight ? 'flex-end' : 'flex-start'}>
-            {caption('c', header)}
-            {top !== undefined ? (
-              <Box position="absolute" top={0} left={0}>
-                {pieceLine('m', markPieces(top, '▼'), false)}
-              </Box>
-            ) : null}
-          </Box>
+          {nameMark('h', header, top, caption('c', ' '))}
           {withGap(
             usage.map((row, k) => {
               const cell = pick(row)
               return cell ? pieceLine(`g${k}`, cell.gauge, false) : plainLine(`g${k}`, '–', TONE_COLOR.muted)
             }),
-            between !== undefined ? pieceLine('gap', markPieces(between, '▼'), false) : plainLine('gap', ' ', LABEL_COLOR),
+            hasMark ? nameMark('gap', header, between, plainLine('b', ' ', LABEL_COLOR)) : plainLine('gap', ' ', LABEL_COLOR),
           )}
         </Box>
         <Box flexDirection="column" alignItems="flex-end">
