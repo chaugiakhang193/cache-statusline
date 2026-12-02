@@ -80,7 +80,15 @@ const TONE = {
   q8: '#ff663d',
   q9: '#ff503c',
   q10: '#ff3b3b',
+  // The triangle over the gauge cell where a window's time stands.
+  paceMark: '#f8f8f2',
 }
+
+const FIVE_HOUR_MS = 5 * 3_600_000
+const WEEK_MS = 7 * 86_400_000
+// A narrow triangle: East Asian Width "N", one column in every terminal
+// (U+25BC ▼ is "A" and takes two where ambiguous width counts as wide).
+const PACE_GLYPH = '▾'
 
 // ---------- formatting ----------
 
@@ -144,15 +152,27 @@ function usageTone(percent) {
   return filled ? LEVEL_TONES[filled - 1] : TONE.ok
 }
 
+// The gauge cell where a window's time stands: what an even pace would have
+// used by now, so lit cells past it are use ahead of that pace. Undefined when
+// the reset is unknown or already passed.
+function paceCell(resetsAtMs, windowMs, now) {
+  if (!resetsAtMs || resetsAtMs <= now) return undefined
+  const left = resetsAtMs - now
+  const elapsed = left > windowMs ? 0 : 1 - left / windowMs
+  return Math.min(QUOTA_CELLS - 1, Math.floor(elapsed * QUOTA_CELLS))
+}
+
 // A window whose reset has passed since its figures were taken has started
-// over, so it reads as 0%. { percent, meta, isSoon }, or null when the window
-// is unknown; `isSoon`: the reset is under SOON_MS away.
-function windowData(usedPercent, resetsAtMs, now, describe) {
+// over, so it reads as 0%. { percent, meta, isSoon, mark }, or null when the
+// window is unknown; `isSoon`: the reset is under SOON_MS away; `mark`: the
+// pace cell.
+function windowData(usedPercent, resetsAtMs, now, describe, windowMs) {
   if (typeof usedPercent !== 'number') return null
   const isLive = !resetsAtMs || resetsAtMs > now
   const meta = !isLive ? 'đã reset' : resetsAtMs ? describe(resetsAtMs) : ''
   const isSoon = Boolean(resetsAtMs) && isLive && resetsAtMs - now < SOON_MS
-  return { percent: isLive ? Math.round(usedPercent) : 0, meta, isSoon }
+  const mark = paceCell(resetsAtMs, windowMs, now)
+  return { percent: isLive ? Math.round(usedPercent) : 0, meta, isSoon, mark }
 }
 
 // ---------- table ----------
@@ -189,12 +209,29 @@ function quotaCells(name, five, week) {
 
 const RULE_CELL = cell(RULE, '│')
 
-// The header row: window names over their gauges, "phiên này" over the
-// session block (a spanning cell, left out of the column widths). The resets
-// stay on each row, Claude and Codex reset apart.
-function headerCells() {
+// A gauge-wide cell holding the window's name and a triangle over cell
+// `mark`. The name starts the cell; while the triangle stands where the name
+// would be, the name moves to the cell's right end so the two never overlap.
+// Without a mark it is the name alone; without a name, the triangle alone.
+// `offset`: columns into the gauge where the cell's first leaf starts, since
+// Codex trims the spaces a leaf starts with.
+function markCell(name, mark) {
+  if (mark === undefined) return name ? cell(dim(name), name) : null
+  const glyph = { node: text(PACE_GLYPH, TONE.paceMark), text: PACE_GLYPH, at: mark }
+  if (!name) return { ...cell(glyph.node, glyph.text), offset: mark }
+  const label = { node: dim(name), text: name, at: mark >= name.length + 1 ? 0 : QUOTA_CELLS - name.length }
+  const [a, b] = [glyph, label].sort((x, y) => x.at - y.at)
+  const gap = b.at - a.at - a.text.length
+  return { ...cell(row(gap, [a.node, b.node]), a.text + ' '.repeat(gap) + b.text), offset: a.at }
+}
+
+// The header row: window names over their gauges, each with a triangle over
+// the cell where the first row's (claude) window time stands; "phiên này"
+// over the session block (a spanning cell, left out of the column widths).
+// The resets stay on each row, Claude and Codex reset apart.
+function headerCells(first) {
   const session = { ...cell(dim('phiên này'), 'phiên này'), span: true }
-  return [null, cell(dim('5h'), '5h'), null, null, cell(dim('week'), 'week'), null, null, RULE_CELL, session]
+  return [null, markCell('5h', first?.five?.mark), null, null, markCell('week', first?.week?.mark), null, null, RULE_CELL, session]
 }
 
 // Spaces after each column, and the columns aligned right (the percents).
@@ -210,7 +247,8 @@ const ALIGN_RIGHT = new Set([2, 5])
 // `lead` being where the first node starts (the header row starts past the
 // name column), `end` where the last one stops, and the table's width.
 function layoutTable(rows) {
-  const widths = COL_AFTER.map((_, c) => Math.max(0, ...rows.map(r => (r[c] && !r[c].span ? width(r[c].content) : 0))))
+  const span = c => (c.offset ?? 0) + width(c.content)
+  const widths = COL_AFTER.map((_, c) => Math.max(0, ...rows.map(r => (r[c] && !r[c].span ? span(r[c]) : 0))))
   // Where the last column with anything in it stops: empty trailing columns
   // (no cache file yet) leave no gap behind.
   let tableWidth = 0
@@ -226,7 +264,7 @@ function layoutTable(rows) {
     cells.forEach((c, i) => {
       if (c) {
         const w = width(c.content)
-        const start = x + (ALIGN_RIGHT.has(i) ? widths[i] - w : 0)
+        const start = x + (c.offset ?? 0) + (ALIGN_RIGHT.has(i) ? widths[i] - w : 0)
         if (items.length) items[items.length - 1].after = start - end
         else lead = start
         items.push({ node: c.node, after: 0 })
@@ -343,19 +381,19 @@ function workspacePart(info) {
 const fiveMeta = now => at => `còn ${minutesLeft(at - now)}`
 
 // Codex's own quota, as the snapshot hands it; cells, or null.
-function codexCells(account, now) {
+function codexWindows(account, now) {
   const limits = account?.rate_limits ?? []
   const own = limits.find(l => l.limit_id === 'codex') ?? limits[0]
   if (!own) return null
   const five = own.primary_limit
   const week = own.secondary_limit
-  const f = windowData(five?.used_percent, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now))
-  const w = windowData(week?.used_percent, week?.resets_at && week.resets_at * 1000, now, weekReset)
-  return f || w ? quotaCells('codex', f, w) : null
+  const f = windowData(five?.used_percent, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now), FIVE_HOUR_MS)
+  const w = windowData(week?.used_percent, week?.resets_at && week.resets_at * 1000, now, weekReset, WEEK_MS)
+  return f || w ? { five: f, week: w } : null
 }
 
 // Claude's quota from the file a Claude session left; cells, or null.
-function claudeCells(now) {
+function claudeWindows(now) {
   let saved
   try {
     saved = JSON.parse(fs.readFileSync(CLAUDE_LIMITS_FILE, 'utf8'))
@@ -364,9 +402,9 @@ function claudeCells(now) {
   }
   const five = saved?.rate_limits?.five_hour
   const week = saved?.rate_limits?.seven_day
-  const f = windowData(five?.used_percentage, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now))
-  const w = windowData(week?.used_percentage, week?.resets_at && week.resets_at * 1000, now, weekReset)
-  return f || w ? quotaCells('claude', f, w) : null
+  const f = windowData(five?.used_percentage, five?.resets_at && five.resets_at * 1000, now, fiveMeta(now), FIVE_HOUR_MS)
+  const w = windowData(week?.used_percentage, week?.resets_at && week.resets_at * 1000, now, weekReset, WEEK_MS)
+  return f || w ? { five: f, week: w } : null
 }
 
 // ---------- context ----------
@@ -587,16 +625,18 @@ function render(state) {
   const cwd = thread.workspace?.cwd
   const info = [head.length ? row(1, head) : null, cwd ? workspacePart(gitInfo(cwd, now)) : null].filter(Boolean)
 
-  const claude = claudeCells(now)
-  const codex = codexCells(state?.account, now)
+  const claude = claudeWindows(now)
+  const codex = codexWindows(state?.account, now)
   // The session block's two lines sit beside the claude and codex rows; a
   // missing quota row keeps its columns empty.
   const [ctxLine, cacheLine] = sessionLines(threadContext(thread.id, now), now)
   const empty = Array(7).fill(null)
+  // Codex shows at most three footer lines and cuts the rest, so the codex row
+  // gets no triangle line of its own (the terminal status line has one).
   const { laid } = layoutTable([
-    headerCells(),
-    [...(claude ?? empty), RULE_CELL, ...ctxLine],
-    [...(codex ?? empty), RULE_CELL, ...cacheLine],
+    headerCells(claude),
+    [...(claude ? quotaCells('claude', claude.five, claude.week) : empty), RULE_CELL, ...ctxLine],
+    [...(codex ? quotaCells('codex', codex.five, codex.week) : empty), RULE_CELL, ...cacheLine],
   ])
   // The header row stands alone; the head beside the claude row, the workspace
   // beside the codex row.

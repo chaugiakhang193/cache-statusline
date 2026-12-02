@@ -67,7 +67,15 @@ const TONE = {
   q8: '#ff663d',
   q9: '#ff503c',
   q10: '#ff3b3b',
+  // The triangle over the gauge cell where a window's time stands.
+  paceMark: '#f8f8f2',
 }
+
+const FIVE_HOUR_MS = 5 * 3_600_000
+const WEEK_MS = 7 * 86_400_000
+// A narrow triangle: East Asian Width "N", one column in every terminal
+// (U+25BC ▼ is "A" and takes two where ambiguous width counts as wide).
+const PACE_GLYPH = '▾'
 
 // ---------- formatting ----------
 
@@ -116,6 +124,16 @@ const SOON_MS = 15 * 60_000
 
 function metaTone(resetsAtMs, now) {
   return resetsAtMs > now && resetsAtMs - now < SOON_MS ? 'warn' : undefined
+}
+
+// The gauge cell where a window's time stands: what an even pace would have
+// used by now, so lit cells past it are use ahead of that pace. Undefined when
+// the reset is unknown or already passed.
+function paceCell(resetsAtMs, windowMs, now) {
+  if (!resetsAtMs || resetsAtMs <= now) return undefined
+  const left = resetsAtMs - now
+  const elapsed = left > windowMs ? 0 : 1 - left / windowMs
+  return Math.min(QUOTA_CELLS - 1, Math.floor(elapsed * QUOTA_CELLS))
 }
 
 // A short gauge before the number: filled cells in the usage tone, the rest dim.
@@ -462,12 +480,14 @@ function claudeParts(input, now) {
   if (five && typeof five.used_percentage === 'number') {
     const meta = five.resets_at ? `còn ${minutesLeft(five.resets_at * 1000 - now)}` : undefined
     const tone = five.resets_at ? metaTone(five.resets_at * 1000, now) : undefined
-    parts.push({ label: '5h', meta, metaTone: tone, pieces: usagePieces(Math.round(five.used_percentage)) })
+    const mark = paceCell(five.resets_at && five.resets_at * 1000, FIVE_HOUR_MS, now)
+    parts.push({ label: '5h', meta, metaTone: tone, mark, pieces: usagePieces(Math.round(five.used_percentage)) })
   }
   if (week && typeof week.used_percentage === 'number') {
     const meta = week.resets_at ? weekReset(week.resets_at * 1000) : undefined
     const tone = week.resets_at ? metaTone(week.resets_at * 1000, now) : undefined
-    parts.push({ label: 'week', meta, metaTone: tone, pieces: usagePieces(Math.round(week.used_percentage)) })
+    const mark = paceCell(week.resets_at && week.resets_at * 1000, WEEK_MS, now)
+    parts.push({ label: 'week', meta, metaTone: tone, mark, pieces: usagePieces(Math.round(week.used_percentage)) })
   }
   return parts
 }
@@ -541,6 +561,7 @@ function codexParts(snapshot, now) {
       label: '5h',
       meta: isLive ? `còn ${minutesLeft(snapshot.five.resetsAt - now)}` : 'đã reset',
       metaTone: metaTone(snapshot.five.resetsAt, now),
+      mark: paceCell(snapshot.five.resetsAt, FIVE_HOUR_MS, now),
       pieces: usagePieces(isLive ? Math.round(snapshot.five.percent) : 0),
     })
   }
@@ -550,6 +571,7 @@ function codexParts(snapshot, now) {
       label: 'week',
       meta: isLive ? weekReset(snapshot.week.resetsAt) : 'đã reset',
       metaTone: metaTone(snapshot.week.resetsAt, now),
+      mark: paceCell(snapshot.week.resetsAt, WEEK_MS, now),
       pieces: usagePieces(isLive ? Math.round(snapshot.week.percent) : 0),
     })
   }
@@ -682,11 +704,57 @@ function cacheCells(part) {
 
 const RULE_CELL = cell(fg(TONE.divider) + '│' + RESET, '│')
 
-// The header row: window names over their gauges, "phiên này" over the
-// session block (a spanning cell, left out of the column widths). The resets
-// stay on each row, Claude and Codex reset apart.
-function headerCells() {
-  return [null, dimCell('5h'), null, null, dimCell('week'), null, null, RULE_CELL, { ...dimCell('phiên này'), span: true }]
+// A gauge-wide line holding the window's name and a triangle over cell
+// `mark`. The name starts the line; while the triangle stands where the name
+// would be, the name moves to the line's right end so the two never overlap.
+// Without a mark it is the name alone; without a name, the triangle alone.
+function markCell(name, mark) {
+  if (mark === undefined) return name ? dimCell(name) : null
+  const glyph = { text: PACE_GLYPH, tone: 'paceMark', at: mark }
+  if (!name) return markLine([glyph])
+  const at = mark >= name.length + 1 ? 0 : QUOTA_CELLS - name.length
+  return markLine([glyph, { text: name, tone: 'label', at }])
+}
+
+function markLine(pieces) {
+  let colored = ''
+  let plain = ''
+  for (const p of [...pieces].sort((a, b) => a.at - b.at)) {
+    const gap = ' '.repeat(p.at - plain.length)
+    colored += gap + fg(TONE[p.tone]) + p.text + RESET
+    plain += gap + p.text
+  }
+  return cell(colored, plain)
+}
+
+const partMark = (parts, label) => parts.find(p => p.label === label)?.mark
+
+// The header row: window names over their gauges, each with a triangle over
+// the cell where the first row's (claude) window time stands; "phiên này"
+// over the session block (a spanning cell, left out of the column widths).
+// The resets stay on each row, Claude and Codex reset apart.
+function headerCells(first) {
+  return [
+    null,
+    markCell('5h', partMark(first, '5h')),
+    null,
+    null,
+    markCell('week', partMark(first, 'week')),
+    null,
+    null,
+    RULE_CELL,
+    { ...dimCell('phiên này'), span: true },
+  ]
+}
+
+// The line between the claude and codex rows: a triangle over the cell where
+// each codex window's time stands (codex resets at other times than claude);
+// null when neither window has one.
+function gapCells(second) {
+  const five = markCell(null, partMark(second, '5h'))
+  const week = markCell(null, partMark(second, 'week'))
+  if (!five && !week) return null
+  return [null, five, null, null, week, null, null, RULE_CELL]
 }
 
 // Spaces after each column and the right-aligned columns (the quota percents), the
@@ -809,31 +877,33 @@ function main(raw) {
     .join(`${fg(TONE.divider)} · ${RESET}`)
   const ws = state.workspace || []
   const wsPlain = workspacePlain(ws)
-  const left = [
-    { plain: headPlain, colored: headColored },
-    { plain: wsPlain, colored: workspaceText(ws) },
-  ]
+  const head = { plain: headPlain, colored: headColored }
+  const workspace = { plain: wsPlain, colored: workspaceText(ws) }
 
   // The session block's two lines sit beside the claude and codex rows; with
   // no Codex quota the second line keeps empty quota columns.
   const cache = cachePart(state.cache, state.lastTtl, now)
+  const claude = claudeParts(input, now)
   const codex = codexParts(state.codex, now)
+  const gap = gapCells(codex)
   const rows = [
-    headerCells(),
-    [...quotaCells('claude', claudeParts(input, now)), RULE_CELL, ...contextCells(input.context_window)],
+    headerCells(claude),
+    [...quotaCells('claude', claude), RULE_CELL, ...contextCells(input.context_window)],
+    gap,
     [...(codex.length ? quotaCells('codex', codex) : Array(7).fill(null)), RULE_CELL, ...cacheCells(cache)],
-  ]
+  ].filter(Boolean)
   const table = drawTable(rows)
 
-  const leftWidth = Math.max(...left.map(l => columns(l.plain)))
-  const rule = `${fg(TONE.divider)}│${RESET}`
   // The head beside the claude row, the workspace beside the codex row; the
-  // header row stands alone above them, so the left column reads at the rows' height.
+  // header row and the codex triangle line have nothing on the left.
+  const left = gap ? [null, head, null, workspace] : [null, head, workspace]
+  const leftWidth = Math.max(columns(head.plain), columns(workspace.plain))
+  const rule = `${fg(TONE.divider)}│${RESET}`
   // Claude Code trims the spaces a line starts with, so a line with nothing on
   // the left is padded with braille blanks (U+2800), which no trim removes, to
   // keep its rule in column.
   const lines = table.map((line, i) => {
-    const l = left[i - 1] ?? { plain: '', colored: '' }
+    const l = left[i] ?? { plain: '', colored: '' }
     const padChar = l.plain ? ' ' : '⠀'
     return `${l.colored}${padChar.repeat(leftWidth - columns(l.plain) + 1)}${rule} ${line}`
   })
