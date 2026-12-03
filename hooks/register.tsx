@@ -22,8 +22,16 @@ type Line = {
   codex: CodexCache
   // The Claude quota last written for the Codex footer, to skip unchanged writes.
   sharedUsage: string | null
+  // The last Claude quota reading. `$.session.usage().rateLimits` holds only what
+  // the last API response reported and comes back empty between turns, so the
+  // 30 s refresh keeps this reading instead of dropping the claude row.
+  claudeLimits: ClaudeLimits | null
   active: ActiveRepo
 }
+
+// A Claude quota reading and when it was taken (ms), from `$.session.usage()`
+// or from claude-limits.json, which every session and the terminal line write.
+type ClaudeLimits = { at: number; five: RateWindow; week: RateWindow }
 
 // The repository the session's file tools reached into last. A session opened
 // on a parent folder (a workspace holding several repositories) works in one
@@ -659,6 +667,39 @@ async function tempRoot($: EngineInterface): Promise<string | null> {
   return tmp ? tmp.replace(/\\/g, '/').replace(/\/+$/, '') : null
 }
 
+// claude-limits.json as shareUsage and cli/statusline.cjs write it, or null.
+async function sharedClaudeLimits($: EngineInterface): Promise<ClaudeLimits | null> {
+  const root = await tempRoot($)
+  if (!root) return null
+  try {
+    const text = await $.fs.read(`${root}/${SHARED_USAGE_DIR}/${SHARED_USAGE_FILE}`)
+    const saved = typeof text === 'string' ? JSON.parse(text) : null
+    const limits = saved?.rate_limits
+    if (typeof saved?.at !== 'number' || !limits) return null
+    const toWindow = (w: { used_percentage?: unknown; resets_at?: unknown } | undefined): RateWindow => {
+      if (typeof w?.used_percentage !== 'number') return undefined
+      const resetsAt = typeof w.resets_at === 'number' ? new Date(w.resets_at * 1000).toISOString() : undefined
+      return { percentUsed: w.used_percentage, resetsAt }
+    }
+    return { at: saved.at, five: toWindow(limits.five_hour), week: toWindow(limits.seven_day) }
+  } catch {
+    return null
+  }
+}
+
+// A kept reading with the windows that have reset by now left out: their
+// percent belongs to the window that ended. Null once nothing is left.
+function unexpired(limits: ClaudeLimits | null, now: number): ClaudeLimits | null {
+  if (!limits) return null
+  const keep = (w: RateWindow): RateWindow => {
+    const at = parseTime(w?.resetsAt)
+    return w && at !== null && at > now ? w : undefined
+  }
+  const five = keep(limits.five)
+  const week = keep(limits.week)
+  return five || week ? { at: limits.at, five, week } : null
+}
+
 async function writeShared($: EngineInterface, name: string, body: string): Promise<void> {
   const root = await tempRoot($)
   if (!root) return
@@ -680,6 +721,7 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
     workspace = await workspaceParts($, line)
   } catch {}
 
+  let live: ClaudeLimits | null = null
   try {
     const usage = await $.session.usage()
     const { rateLimits } = usage
@@ -694,7 +736,23 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
     const five = rateLimits.find(r => r.kind === 'five_hour')
     const week = rateLimits.find(r => r.kind === 'seven_day')
     if (five || week) {
+      live = { at: now, five, week }
       await shareUsage($, line, now, five, week)
+    }
+  } catch {}
+
+  try {
+    // No reading now (between turns, or usage() failed): the newer of this
+    // session's last one and the shared file, minus the windows already reset.
+    let limits = live
+    if (!limits) {
+      const shared = await sharedClaudeLimits($)
+      const kept = line.claudeLimits
+      limits = unexpired(!kept || (shared && shared.at > kept.at) ? shared : kept, now)
+    }
+    line.claudeLimits = limits
+    if (limits) {
+      const { five, week } = limits
       const claudeRow = (cells: number): UsageRow => ({
         label: 'claude',
         five: five
@@ -768,6 +826,7 @@ export const register: Register = on => {
     drawnCache: null,
     codex: { file: null, size: 0, snapshot: null },
     sharedUsage: null,
+    claudeLimits: null,
     active: emptyActive(),
   }
   let cancelTicks: (() => void) | null = null

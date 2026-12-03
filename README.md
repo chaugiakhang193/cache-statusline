@@ -162,7 +162,9 @@ it wrote. The context comes from `context_window` in the JSON Claude Code pipes 
 `%TEMP%/cache-statusline-cli/<session>.json`, so a once-a-second run only redraws the countdown.
 
 Each run also leaves Claude's quota in `%TEMP%/cache-statusline-cli/claude-limits.json` (the desktop band writes it
-too), which is where the Codex footer reads its `claude` row.
+too), which is where the Codex footer reads its `claude` row. The app reports Claude's quota to the band only as of
+the last response, and nothing between turns, so the band keeps its last reading, or this file's when newer, and
+drops a window once its reset has passed.
 
 In `~/.claude/settings.json`:
 
