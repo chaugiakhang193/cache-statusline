@@ -695,9 +695,18 @@ function modelText(input) {
 
 // ---------- table (laid like the Codex footer) ----------
 
-// Terminal columns: an emoji (🔥) takes two.
+// Terminal columns, counted per grapheme so that combining marks and the
+// parts of a joined emoji sequence add nothing. A grapheme drawn as an emoji
+// picture (🔥 ✅ ⭐, or any character followed by U+FE0F) or a wide East Asian
+// character takes two; the rest, Vietnamese letters and ▰▱│· included, one.
+const GRAPHEMES = new Intl.Segmenter()
+const WIDE =
+  /\p{Emoji_Presentation}|️|[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/u
+
 function columns(text) {
-  return [...text].reduce((sum, ch) => sum + (ch.codePointAt(0) >= 0x1f000 ? 2 : 1), 0)
+  let sum = 0
+  for (const { segment } of GRAPHEMES.segment(text)) sum += WIDE.test(segment) ? 2 : 1
+  return sum
 }
 
 const cell = (colored, plain) => ({ colored, plain })
