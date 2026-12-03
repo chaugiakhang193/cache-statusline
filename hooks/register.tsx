@@ -288,11 +288,12 @@ function fiveHourReset(iso: string | undefined, now: number): string | undefined
   return `còn ${minutesLeft(at - now)}`
 }
 
-// "CN 15h", "T2 14h": the hour alone, minutes dropped (band only; the CLI and
-// Codex footer keep "14h58"). The week column's header already says what resets.
+// "T4 09/12 13h05", "CN 13/12 15h00": weekday, date and a two-digit minute.
+// The week column's header already says what resets.
 function weekLabel(at: number): string {
   const d = new Date(at)
-  return `${DAYS[d.getDay()]} ${d.getHours()}h`
+  const date = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`
+  return `${DAYS[d.getDay()]} ${date} ${d.getHours()}h${pad(d.getMinutes())}`
 }
 
 function weekReset(iso: string | undefined): string | undefined {

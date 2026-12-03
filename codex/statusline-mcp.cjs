@@ -113,12 +113,11 @@ function minutesLeft(ms) {
   return h ? `${h}h${pad2(m)}` : `${m}p`
 }
 
-// "CN 15h", "T2 14h58": the week label beside it already says what resets, as
+// "CN 15h00", "T2 14h58": the week label beside it already says what resets, as
 // on the desktop band; it keeps the table's first line inside the footer.
 function weekReset(atMs) {
   const d = new Date(atMs)
-  const minutes = d.getMinutes() ? pad2(d.getMinutes()) : ''
-  return `${DAYS[d.getDay()]} ${d.getHours()}h${minutes}`
+  return `${DAYS[d.getDay()]} ${d.getHours()}h${pad2(d.getMinutes())}`
 }
 
 function cut(text, max, isMiddle) {

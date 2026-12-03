@@ -14,7 +14,7 @@ triangle). Terminal status line, four lines:
 
 ```
 84e508f · 5p trước                         │       5h ▾                        week  ▾                  │ phiên này
-Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
+Đánh giá tốc độ giảm cân · Opus 5.5 (high) │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h00  │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
 9. feat(statusline): let the window names… │         5h     ▾                week ▾                     │
 my-project main ±3 file ↑1 chưa push       │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
@@ -24,7 +24,7 @@ Codex footer, three lines, Codex's own row on top:
 ```
 Đánh giá tốc độ giảm cân · GPT-6.2-Sol (high) │ codex   ▰▱▱▱▱▱▱▱▱▱  1% còn 4h44   ▱▱▱▱▱▱▱▱▱▱  0% CN 1h18   │ context ▰▰▰▰▱▱▱▱▱▱ 37% 74K/200K
 84e508f · 5p trước · 9. feat(statusline)…     │       5h ▴     ▾                week ⇕                     │ phiên này
-my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h    │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
+my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱▱▱▱▱ 46% còn 1h07   ▰▰▰▰▰▰▱▱▱▱ 61% CN 15h00  │ cache   ▰▰▰▰▰▰▰▱▱▱ 39:53 1h
 ```
 
 - **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
@@ -42,7 +42,7 @@ my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱
 - **Middle:** the account's quota table, one row per tool (`claude` in clay `#d97757`, `codex` in cyan
   `#8be9fd`, the same on the desktop band) and one column per window: gauge, percent (right-aligned) and the
   reset (`còn 1h07` for the 5-hour window,
-  `CN 15h` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
+  `CN 15h00` for the week, yellow when under 15 minutes away, `đã reset` once passed). The reset stays on each row
   because Claude and Codex reset at different times.
 - **Pace triangle:** marks where a window's time stands, the share an even pace would have used by now; lit cells
   past it are use ahead of that pace. Each gauge has the window's name (`5h`, `week`) on the triangle line,
@@ -77,8 +77,8 @@ grid of how much is left: `context` over the 5h columns and `cache` over the wee
 `codex` quota rows. The left half is as wide as its text and the grid follows it, keeping its width, so the gauges
 and resets never wrap; short of room, each line on the left stays on one row, cut with `…`, except the folder,
 which keeps its full width. Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the
-weekly reset shows the hour alone (`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10
-cells and the minutes. The `cache` caption adds `· 5m` only when the cache lives 5 minutes.
+weekly reset adds the date (`CN 13/12 15h00`). The terminal status line and the Codex footer keep 10
+cells and leave the date out. The `cache` caption adds `· 5m` only when the cache lives 5 minutes.
 
 The app gives the chat column a maximum width of its own, so even a wide window can leave the band under 130
 columns, too narrow for the 20-cell grid beside the workspace. There every band gauge takes 10 cells by the terminal

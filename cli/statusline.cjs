@@ -107,8 +107,7 @@ function clockLeft(ms) {
 
 function weekReset(atMs) {
   const d = new Date(atMs)
-  const minutes = d.getMinutes() ? pad2(d.getMinutes()) : ''
-  return `${DAYS[d.getDay()]} ${d.getHours()}h${minutes}`
+  return `${DAYS[d.getDay()]} ${d.getHours()}h${pad2(d.getMinutes())}`
 }
 
 const LEVEL_TONES = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
