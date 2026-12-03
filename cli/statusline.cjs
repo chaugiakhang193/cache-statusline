@@ -38,6 +38,7 @@ const STATE_DIR = path.join(os.tmpdir(), 'cache-statusline-cli')
 const TONE = {
   title: '#f8f8f2',
   folder: '#bd93f9',
+  folderParent: '#8a6fc0',
   branch: '#ff79c6',
   changes: '#ffb86c',
   clean: '#6272a4',
@@ -201,8 +202,8 @@ function startsWithPath(parts, prefix) {
 
 // The folder column. Inside the repository: "<repo>/<sub/folder>". A
 // repository below the session folder: "<session folder>/<path to it>"; one
-// elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
-// repository's name stands out.
+// elsewhere: "<its parent>/<repo>". The leading part takes a darker purple so
+// the repository's name stands out.
 function folderPieces(cwd, root) {
   const cwdParts = splitPath(cwd)
   const rootParts = root ? splitPath(root) : []
@@ -215,7 +216,7 @@ function folderPieces(cwd, root) {
   if (!prefix) return [{ text: rest, tone: 'folder' }]
   const head = `${prefix}/`
   return [
-    { text: head, tone: 'muted' },
+    { text: head, tone: 'folderParent' },
     { text: rest, tone: 'folder', tight: true },
   ]
 }

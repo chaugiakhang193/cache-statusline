@@ -68,6 +68,8 @@ const DAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 // Dracula palette, matching the terminal status line's theme.
 const TONE_COLOR: Record<Tone, Color> = {
   folder: '#bd93f9',
+  // The part of the folder before the repository: the same purple, darker.
+  folderParent: '#8a6fc0',
   branch: '#ff79c6',
   changes: '#ffb86c',
   // Lines added and removed, in git's colours.
@@ -274,7 +276,7 @@ function middleCut(text: string, max: number): string {
 }
 
 // A part's first piece is bold, except in the folder column, where only the
-// repository's name is (its dimmed prefix stays regular).
+// repository's name is (its darker prefix stays regular).
 function isBoldPiece(pieces: Piece[], index: number): boolean {
   const piece = pieces[index]
   if (pieces.some(p => p.tone === 'folder')) return piece?.tone === 'folder'
@@ -581,8 +583,8 @@ function startsWithPath(parts: string[], prefix: string[]): boolean {
 
 // The folder column. Inside the repository: "<repo>/<sub/folder>". A
 // repository below the session folder: "<session folder>/<path to it>"; one
-// elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
-// repository's name stands out.
+// elsewhere: "<its parent>/<repo>". The leading part takes a darker purple so
+// the repository's name stands out.
 function folderPieces(cwd: string, root: string | null): Piece[] {
   const cwdParts = splitPath(cwd)
   const rootParts = root ? splitPath(root) : []
@@ -595,7 +597,7 @@ function folderPieces(cwd: string, root: string | null): Piece[] {
   if (!prefix) return [{ text: rest, tone: 'folder' }]
   const head = `${prefix}/`
   return [
-    { text: head, tone: 'muted' },
+    { text: head, tone: 'folderParent' },
     { text: rest, tone: 'folder', tight: true },
   ]
 }
