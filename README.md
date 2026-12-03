@@ -28,8 +28,8 @@ my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱
 ```
 
 - **Left:** the thread/session title (cut to 24 characters) · model (effort); below it the folder
-  (repository-relative), branch, changed-file count (`±n file` / `sạch`) and commits ahead of / behind the upstream
-  (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the two quota rows;
+  (repository-relative, never cut), branch, changed-file count (`±n file` / `sạch`) and commits ahead of / behind
+  the upstream (`= remote`, `↑n chưa push`, `↓n`, `chưa có upstream`), or `không git`. They sit beside the two quota rows;
   the last commit (`84e508f · 5p trước` and its subject, cut to 40 characters) takes the triangle lines, on two
   lines in the terminal and one in the Codex footer. The left parts are padded to one width so the rule and the
   table line up.
@@ -75,8 +75,8 @@ count and the lines not yet committed, `+84` in green `#50fa7b` and `−8` in re
 `aa836e3 · 7h = remote`). A repository with no commit yet keeps the push state on the branch line. On the right, a
 grid of how much is left: `context` over the 5h columns and `cache` over the week columns, then the `claude` and
 `codex` quota rows. The left half is as wide as its text and the grid follows it, keeping its width, so the gauges
-and resets never wrap; short of room, each line on the left stays on one row, cut with `…`.
-Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the
+and resets never wrap; short of room, each line on the left stays on one row, cut with `…`, except the folder,
+which keeps its full width. Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the
 weekly reset shows the hour alone (`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10
 cells and the minutes. The `cache` caption adds `· 5m` only when the cache lives 5 minutes.
 

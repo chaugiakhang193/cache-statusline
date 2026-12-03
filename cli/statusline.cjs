@@ -26,7 +26,6 @@ const DAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 // Cells of the quota and the cache gauges.
 const QUOTA_CELLS = 10
 const BAR_CELLS = 10
-const FOLDER_MAX = 22
 const BRANCH_MAX = 20
 // The title shares the left column with the workspace, so it stays short.
 const TITLE_MAX = 24
@@ -201,8 +200,6 @@ function startsWithPath(parts, prefix) {
   return prefix.length <= parts.length && prefix.every((seg, i) => parts[i]?.toLowerCase() === seg.toLowerCase())
 }
 
-const FOLDER_PREFIX_MAX = 10
-
 // The folder column. Inside the repository: "<repo>/<sub/folder>". A
 // repository below the session folder: "<session folder>/<path to it>"; one
 // elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
@@ -211,16 +208,16 @@ function folderPieces(cwd, root) {
   const cwdParts = splitPath(cwd)
   const rootParts = root ? splitPath(root) : []
   if (!root || startsWithPath(cwdParts, rootParts)) {
-    return [{ text: middleCut(folderLabel(cwd, root), FOLDER_MAX), tone: 'folder' }]
+    return [{ text: folderLabel(cwd, root), tone: 'folder' }]
   }
   const isBelow = cwdParts.length > 0 && startsWithPath(rootParts, cwdParts)
   const prefix = isBelow ? cwdParts[cwdParts.length - 1] : rootParts[rootParts.length - 2]
   const rest = isBelow ? rootParts.slice(cwdParts.length).join('/') : (rootParts[rootParts.length - 1] ?? root)
-  if (!prefix) return [{ text: middleCut(rest, FOLDER_MAX), tone: 'folder' }]
-  const head = `${endCut(prefix, FOLDER_PREFIX_MAX)}/`
+  if (!prefix) return [{ text: rest, tone: 'folder' }]
+  const head = `${prefix}/`
   return [
     { text: head, tone: 'muted' },
-    { text: middleCut(rest, FOLDER_MAX - [...head].length), tone: 'folder', tight: true },
+    { text: rest, tone: 'folder', tight: true },
   ]
 }
 

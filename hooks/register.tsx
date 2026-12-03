@@ -253,7 +253,6 @@ function folderLabel(cwd: string, root: string | null): string {
   return [repoName, ...cwdParts.slice(rootParts.length)].join('/')
 }
 
-const FOLDER_MAX = 22
 const BRANCH_MAX = 20
 
 // Cuts the middle so both the start (repo name) and the end (current folder,
@@ -571,8 +570,6 @@ function startsWithPath(parts: string[], prefix: string[]): boolean {
   return prefix.length <= parts.length && prefix.every((seg, i) => parts[i]?.toLowerCase() === seg.toLowerCase())
 }
 
-const FOLDER_PREFIX_MAX = 10
-
 // The folder column. Inside the repository: "<repo>/<sub/folder>". A
 // repository below the session folder: "<session folder>/<path to it>"; one
 // elsewhere: "<its parent>/<repo>". The leading part is dimmed so the
@@ -581,16 +578,16 @@ function folderPieces(cwd: string, root: string | null): Piece[] {
   const cwdParts = splitPath(cwd)
   const rootParts = root ? splitPath(root) : []
   if (!root || startsWithPath(cwdParts, rootParts)) {
-    return [{ text: middleCut(folderLabel(cwd, root), FOLDER_MAX), tone: 'folder' }]
+    return [{ text: folderLabel(cwd, root), tone: 'folder' }]
   }
   const isBelow = cwdParts.length > 0 && startsWithPath(rootParts, cwdParts)
   const prefix = isBelow ? cwdParts[cwdParts.length - 1] : rootParts[rootParts.length - 2]
   const rest = isBelow ? rootParts.slice(cwdParts.length).join('/') : (rootParts[rootParts.length - 1] ?? root)
-  if (!prefix) return [{ text: middleCut(rest, FOLDER_MAX), tone: 'folder' }]
-  const head = `${endCut(prefix, FOLDER_PREFIX_MAX)}/`
+  if (!prefix) return [{ text: rest, tone: 'folder' }]
+  const head = `${prefix}/`
   return [
     { text: head, tone: 'muted' },
-    { text: middleCut(rest, FOLDER_MAX - [...head].length), tone: 'folder', tight: true },
+    { text: rest, tone: 'folder', tight: true },
   ]
 }
 
@@ -974,16 +971,20 @@ export const register: Register = on => {
     // (context, claude, codex), as the quota rows are named; the caption line
     // above stays blank but for a part's meta (the commit's hash and age). As
     // wide as its text; the grid follows it. Short of room it gives way, each
-    // line cut with an ellipsis (minWidth 0 lets it shrink below its text).
+    // line but the folder cut with an ellipsis.
     // Right, how much is left: the session's context and cache, then one row
     // per quota (claude, codex).
+    // The folder is never cut: the column keeps at least its width (in
+    // cells), and only the lines under it give way.
+    const folderPart = workspace.find(part => part.label === 'folder')
+    const folderCells = folderPart ? folderPart.pieces.reduce((sum, p) => sum + [...p.text].length, 0) : 0
     const left = (
       <Box key="left" flexDirection="row" columnGap="md" flexShrink={1} minWidth={0}>
         <Box flexDirection="column" flexShrink={0}>
           {workspace.flatMap((part, i) => [caption(`w${i}c`, ' '), plainLine(`w${i}l`, part.label ?? '', LABEL_COLOR)])}
         </Box>
-        <Box flexDirection="column" flexShrink={1} minWidth={0}>
-          {workspace.flatMap((part, i) => [metaLine(`w${i}c`, part), pieceLine(`w${i}v`, part.pieces, true, true)])}
+        <Box flexDirection="column" flexShrink={1} minWidth={folderCells}>
+          {workspace.flatMap((part, i) => [metaLine(`w${i}c`, part), pieceLine(`w${i}v`, part.pieces, true, part.label !== 'folder')])}
         </Box>
       </Box>
     )
