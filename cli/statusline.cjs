@@ -953,7 +953,9 @@ function main(raw) {
   // triangle line when there is one.
   const [commitTop, commitBelow] = commitLines(state.commit, now, !gap)
   const left = gap ? [commitTop, head, commitBelow, workspace] : [commitTop, head, workspace]
-  const leftWidth = Math.max(columns(head.plain), columns(workspace.plain))
+  // Every left line counts, the commit lines too: a line wider than the
+  // column would leave a negative padding count, which repeat() rejects.
+  const leftWidth = Math.max(...left.map(l => (l ? columns(l.plain) : 0)))
   const rule = `${fg(TONE.divider)}│${RESET}`
   // Claude Code trims the spaces a line starts with, so a line with nothing on
   // the left is padded with braille blanks (U+2800), which no trim removes, to
