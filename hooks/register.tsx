@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register, RenderNode, VcsDetectResult } from 'claude-code'
 
-import type { Band, Cell, Part, Piece, QuotaTone, Tone, UsageRow, WindowTone } from '../types'
+import type { Band, Cell, Gauges, Part, Piece, QuotaTone, Tone, UsageRow, WindowTone } from '../types'
 
 type Ttl = '5m' | '1h'
 
@@ -16,6 +16,8 @@ type Line = {
   claude: UsageRow | null
   codexRow: UsageRow | null
   context: Cell | null
+  // The same three on 10-cell gauges, for a narrow band.
+  narrow: { claude: UsageRow | null; codexRow: UsageRow | null; context: Cell | null }
   drawnCache: string | null
   codex: CodexCache
   // The Claude quota last written for the Codex footer, to skip unchanged writes.
@@ -60,6 +62,9 @@ const TONE_COLOR: Record<Tone, Color> = {
   folder: '#bd93f9',
   branch: '#ff79c6',
   changes: '#ffb86c',
+  // Lines added and removed, in git's colours.
+  added: '#50fa7b',
+  removed: '#ff5555',
   clean: '#6272a4',
   ahead: '#f1fa8c',
   behind: '#8be9fd',
@@ -147,6 +152,9 @@ function clockLeft(ms: number): string {
 const QUOTA_CELLS = 10
 const WINDOW_CELLS = 20
 const BAR_CELLS = 20
+// A band narrower than this (viewport columns) draws the 10-cell gauges by the
+// terminal line's rules: the 20-cell grid beside the workspace takes ~130.
+const WIDE_MIN_COLUMNS = 130
 const LEVEL_TONES: QuotaTone[] = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10']
 const WINDOW_TONES: WindowTone[] = [
   'w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10',
@@ -380,7 +388,7 @@ async function readRollout($: EngineInterface, cache: CodexCache, now: number): 
 
 // The Codex row of the usage table. A window whose reset has passed since
 // Codex last ran has started over, so it reads as 0%.
-function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
+function codexRow(snapshot: CodexSnapshot, now: number, cells = WINDOW_CELLS): UsageRow | null {
   const { five, week } = snapshot
   if (!five && !week) return null
   const fiveLive = five !== null && five.resetsAt > now
@@ -392,7 +400,7 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
           fiveLive ? Math.round(five.percent) : 0,
           fiveLive ? `còn ${minutesLeft(five.resetsAt - now)}` : 'đã reset',
           isResetSoon(five.resetsAt, now),
-          WINDOW_CELLS,
+          cells,
           fiveLive ? elapsedShare(five.resetsAt, FIVE_HOUR_MS, now) : null,
         )
       : null,
@@ -401,7 +409,7 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
           weekLive ? Math.round(week.percent) : 0,
           weekLive ? weekLabel(week.resetsAt) : 'đã reset',
           isResetSoon(week.resetsAt, now),
-          WINDOW_CELLS,
+          cells,
           weekLive ? elapsedShare(week.resetsAt, WEEK_MS, now) : null,
         )
       : null,
@@ -414,28 +422,33 @@ function codexRow(snapshot: CodexSnapshot, now: number): UsageRow | null {
 // in the last tenth; the clock takes the same colour. Cold: an empty gauge and
 // "cold".
 const CACHE_TONES: Tone[] = ['chill', 'chill', ...WINDOW_TONES.slice(2)]
+// 10 cells, as on the terminal line: one per tenth, q10 down to q2, the last chill.
+const CACHE_TONES_10: Tone[] = ['chill', ...LEVEL_TONES.slice(1)]
 
-function cacheGauge(left: number, ttlMs: number): Piece[] {
-  const filled = Math.min(BAR_CELLS, Math.max(1, Math.ceil((left / ttlMs) * BAR_CELLS)))
-  const tone = CACHE_TONES[filled - 1] ?? 'chill'
+function cacheGauge(left: number, ttlMs: number, cells = BAR_CELLS): Piece[] {
+  const filled = Math.min(cells, Math.max(1, Math.ceil((left / ttlMs) * cells)))
+  const tone = (cells === BAR_CELLS ? CACHE_TONES : CACHE_TONES_10)[filled - 1] ?? 'chill'
   const pieces: Piece[] = [{ text: '▰'.repeat(filled), tone }]
-  if (filled < BAR_CELLS) pieces.push({ text: '▱'.repeat(BAR_CELLS - filled), tone: 'track', tight: true })
+  if (filled < cells) pieces.push({ text: '▱'.repeat(cells - filled), tone: 'track', tight: true })
   pieces.push({ text: clockLeft(left), tone })
   return pieces
 }
 
-const COLD_PIECES: Piece[] = [{ text: '▱'.repeat(BAR_CELLS), tone: 'track' }, { text: 'cold', tone: 'cold' }]
+function coldPieces(cells: number): Piece[] {
+  return [{ text: '▱'.repeat(cells), tone: 'track' }, { text: 'cold', tone: 'cold' }]
+}
 
-function cachePart(line: Line, now: number): Part {
+function cachePart(line: Line, now: number, cells = BAR_CELLS): Part {
+  const cold = coldPieces(cells)
   if (line.cacheAt === null) return { label: 'cache', pieces: [{ text: '--', tone: 'muted' }] }
-  if (line.isCacheEmpty) return { label: 'cache', meta: 'không ghi', pieces: COLD_PIECES }
+  if (line.isCacheEmpty) return { label: 'cache', meta: 'không ghi', pieces: cold }
   // Lifetime unknown (provider did not report it): assume the shorter one and
   // mark it as approximate. The usual 1h needs no mention; 5m does.
   const ttl = line.cacheTtl ?? '5m'
   const meta = line.cacheTtl === '1h' ? undefined : line.cacheTtl ? ttl : `~${ttl}`
   const left = line.cacheAt + TTL_MS[ttl] - now
-  if (left <= 0) return { label: 'cache', meta, pieces: COLD_PIECES }
-  return { label: 'cache', meta, pieces: cacheGauge(left, TTL_MS[ttl]) }
+  if (left <= 0) return { label: 'cache', meta, pieces: cold }
+  return { label: 'cache', meta, pieces: cacheGauge(left, TTL_MS[ttl], cells) }
 }
 
 // Commits not yet pushed (↑) and not yet pulled (↓), against the branch's
@@ -458,18 +471,18 @@ async function syncPieces($: EngineInterface, root: string): Promise<Piece[]> {
   }
 }
 
-// The last commit: subject (cut), short hash and how long ago; null when the
-// repository has none yet.
+// The last commit: subject (cut), short hash and how long ago, then whether
+// it is pushed (`sync`); null when the repository has none yet.
 const COMMIT_MAX = 40
 
 function ageText(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000))
-  if (minutes < 60) return `${minutes}p trước`
+  if (minutes < 60) return `${minutes}p`
   const hours = Math.floor(minutes / 60)
-  return hours < 24 ? `${hours}h trước` : `${Math.floor(hours / 24)} ngày trước`
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)} ngày`
 }
 
-async function commitPart($: EngineInterface, root: string, now: number): Promise<Part | null> {
+async function commitPart($: EngineInterface, root: string, now: number, sync: Piece[]): Promise<Part | null> {
   try {
     const { exitCode, stdout } = await $.process.run(['git', 'log', '-1', '--format=%h%x00%ct%x00%s'], {
       cwd: root,
@@ -479,7 +492,7 @@ async function commitPart($: EngineInterface, root: string, now: number): Promis
     const [hash, time, subject] = stdout.trim().split('\0')
     if (!hash || !subject) return null
     const meta = `${hash} · ${ageText(now - Number(time) * 1000)}`
-    return { label: 'commit', meta, pieces: [{ text: endCut(subject, COMMIT_MAX), tone: 'commit' }] }
+    return { label: 'commit', meta, metaPieces: sync, pieces: [{ text: endCut(subject, COMMIT_MAX), tone: 'commit' }] }
   } catch {
     return null
   }
@@ -610,15 +623,16 @@ async function workspaceParts($: EngineInterface, line: Line): Promise<Part[]> {
       // Lines not yet committed, where the diff counts them.
       const added = diff.files.reduce((sum, f) => sum + f.added, 0)
       const removed = diff.files.reduce((sum, f) => sum + f.removed, 0)
-      if (added + removed > 0) branchPieces.push({ text: `+${added} −${removed}`, tone: 'changes' })
+      if (added + removed > 0) branchPieces.push({ text: `+${added}`, tone: 'added' }, { text: `−${removed}`, tone: 'removed' })
     }
   } catch {}
-  if (copy.vcs === 'git') branchPieces.push(...(await syncPieces($, copy.root)))
-  parts.push({ label: 'branch', pieces: branchPieces })
-  if (copy.vcs === 'git') {
-    const commit = await commitPart($, copy.root, await $.clock.now())
-    if (commit) parts.push(commit)
-  }
+  // Pushed or not belongs to the commit: it follows the hash and age on the
+  // commit's caption line, leaving the branch line what is not yet committed.
+  // No commit yet: it stays on the branch line.
+  const sync = copy.vcs === 'git' ? await syncPieces($, copy.root) : []
+  const commit = copy.vcs === 'git' ? await commitPart($, copy.root, await $.clock.now(), sync) : null
+  parts.push({ label: 'branch', pieces: commit ? branchPieces : [...branchPieces, ...sync] })
+  if (commit) parts.push(commit)
   return parts
 }
 
@@ -662,6 +676,8 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
   let workspace: Part[] = []
   let claude: UsageRow | null = null
   let context: Cell | null = null
+  let claudeNarrow: UsageRow | null = null
+  let contextNarrow: Cell | null = null
 
   try {
     workspace = await workspaceParts($, line)
@@ -676,19 +692,20 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
     if (typeof ctx?.percent === 'number') {
       const meta = `${tokensText(ctx.tokens ?? 0)}/${tokensText(ctx.window)}`
       context = usageCell(Math.round(ctx.percent), meta, false, WINDOW_CELLS)
+      contextNarrow = usageCell(Math.round(ctx.percent), meta, false, QUOTA_CELLS)
     }
     const five = rateLimits.find(r => r.kind === 'five_hour')
     const week = rateLimits.find(r => r.kind === 'seven_day')
     if (five || week) {
       await shareUsage($, line, now, five, week)
-      claude = {
+      const claudeRow = (cells: number): UsageRow => ({
         label: 'claude',
         five: five
           ? usageCell(
               Math.round(five.percentUsed),
               fiveHourReset(five.resetsAt, now),
               isResetSoon(parseTime(five.resetsAt), now),
-              WINDOW_CELLS,
+              cells,
               elapsedShare(parseTime(five.resetsAt), FIVE_HOUR_MS, now),
             )
           : null,
@@ -697,24 +714,31 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
               Math.round(week.percentUsed),
               weekReset(week.resetsAt),
               isResetSoon(parseTime(week.resetsAt), now),
-              WINDOW_CELLS,
+              cells,
               elapsedShare(parseTime(week.resetsAt), WEEK_MS, now),
             )
           : null,
-      }
+      })
+      claude = claudeRow(WINDOW_CELLS)
+      claudeNarrow = claudeRow(QUOTA_CELLS)
     }
   } catch {}
 
   let codex: UsageRow | null = null
+  let codexNarrow: UsageRow | null = null
   try {
     const snapshot = await readCodex($, line.codex, now)
-    if (snapshot) codex = codexRow(snapshot, now)
+    if (snapshot) {
+      codex = codexRow(snapshot, now, WINDOW_CELLS)
+      codexNarrow = codexRow(snapshot, now, QUOTA_CELLS)
+    }
   } catch {}
 
   line.workspace = workspace
   line.claude = claude
   line.codexRow = codex
   line.context = context
+  line.narrow = { claude: claudeNarrow, codexRow: codexNarrow, context: contextNarrow }
   line.drawnCache = null
   await drawCache($, line)
 }
@@ -722,12 +746,16 @@ async function refresh($: EngineInterface, line: Line): Promise<void> {
 // The cache countdown moves every second while the rest of the band refreshes
 // every 30 s; it redraws only when its own text changes.
 async function drawCache($: EngineInterface, line: Line): Promise<void> {
-  const cache = cachePart(line, await $.clock.now())
-  const key = JSON.stringify(cache)
+  const now = await $.clock.now()
+  const cache = cachePart(line, now, BAR_CELLS)
+  const cacheNarrow = cachePart(line, now, QUOTA_CELLS)
+  const key = JSON.stringify([cache, cacheNarrow])
   if (key === line.drawnCache) return
   line.drawnCache = key
-  const usage = [line.claude, line.codexRow].filter((row): row is UsageRow => row !== null)
-  await update($, bandAtom, () => ({ workspace: line.workspace, usage, context: line.context, cache }))
+  const rows = (...list: (UsageRow | null)[]) => list.filter((row): row is UsageRow => row !== null)
+  const usage = rows(line.claude, line.codexRow)
+  const narrow: Gauges = { usage: rows(line.narrow.claude, line.narrow.codexRow), context: line.narrow.context, cache: cacheNarrow }
+  await update($, bandAtom, () => ({ workspace: line.workspace, usage, context: line.context, cache, narrow }))
 }
 
 export const register: Register = on => {
@@ -739,6 +767,7 @@ export const register: Register = on => {
     claude: null,
     codexRow: null,
     context: null,
+    narrow: { claude: null, codexRow: null, context: null },
     drawnCache: null,
     codex: { file: null, size: 0, snapshot: null },
     sharedUsage: null,
@@ -801,8 +830,13 @@ export const register: Register = on => {
     const stored = await read($, bandAtom)
     // An earlier version stored another shape; skip it until refreshed.
     const band: Band = Array.isArray(stored?.usage) && Array.isArray(stored?.workspace) ? stored : EMPTY_BAND
-    const { workspace, usage, cache } = band
-    const context = band.context ?? null
+    // Too narrow for the 20-cell grid beside the workspace (the chat column
+    // has a width of its own): the 10-cell gauges, by the terminal line's rules.
+    const isNarrow = band.narrow !== undefined && (e.viewport?.columns ?? Infinity) < WIDE_MIN_COLUMNS
+    const gauges: Gauges = isNarrow && band.narrow ? band.narrow : band
+    const { workspace } = band
+    const { usage, cache } = gauges
+    const context = gauges.context ?? null
     if (e.props.hasSurvey || (workspace.length === 0 && usage.length === 0 && !cache)) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
@@ -810,8 +844,21 @@ export const register: Register = on => {
     const caption = (key: string, text: string) => (
       <Text key={key} size="caption" color={LABEL_COLOR}>{text || ' '}</Text>
     )
-    const pieceLine = (key: string, pieces: Piece[], isFirstBold = true) => (
-      <Text key={key} size="footnote" tabular>
+    // A part's caption line: the meta, then its pieces in their colours; one
+    // row, cut at the edge like the figures under it.
+    const metaLine = (key: string, part: Part) =>
+      part.metaPieces?.length ? (
+        <Text key={key} size="caption" color={LABEL_COLOR} wrap="truncate-end">
+          {part.meta ?? ''}
+          {part.metaPieces.map((piece, j) => (
+            <Text key={`m${j}`} color={TONE_COLOR[piece.tone]}>{(part.meta || j > 0) && !piece.tight ? ' ' : ''}{piece.text}</Text>
+          ))}
+        </Text>
+      ) : (
+        caption(key, part.meta ?? ' ')
+      )
+    const pieceLine = (key: string, pieces: Piece[], isFirstBold = true, isOneLine = false) => (
+      <Text key={key} size="footnote" tabular wrap={isOneLine ? 'truncate-end' : undefined}>
         {pieces.length === 0
           ? ' '
           : pieces.map((piece, j) => (
@@ -926,15 +973,17 @@ export const register: Register = on => {
     // column of its own on the line of its figures, level with a grid row
     // (context, claude, codex), as the quota rows are named; the caption line
     // above stays blank but for a part's meta (the commit's hash and age). As
-    // wide as its text; the grid follows it. Right, how much is left: the
-    // session's context and cache, then one row per quota (claude, codex).
+    // wide as its text; the grid follows it. Short of room it gives way, each
+    // line cut with an ellipsis (minWidth 0 lets it shrink below its text).
+    // Right, how much is left: the session's context and cache, then one row
+    // per quota (claude, codex).
     const left = (
-      <Box key="left" flexDirection="row" columnGap="md" flexShrink={1}>
+      <Box key="left" flexDirection="row" columnGap="md" flexShrink={1} minWidth={0}>
         <Box flexDirection="column" flexShrink={0}>
           {workspace.flatMap((part, i) => [caption(`w${i}c`, ' '), plainLine(`w${i}l`, part.label ?? '', LABEL_COLOR)])}
         </Box>
-        <Box flexDirection="column" flexShrink={1}>
-          {workspace.flatMap((part, i) => [caption(`w${i}c`, part.meta ?? ' '), pieceLine(`w${i}v`, part.pieces)])}
+        <Box flexDirection="column" flexShrink={1} minWidth={0}>
+          {workspace.flatMap((part, i) => [metaLine(`w${i}c`, part), pieceLine(`w${i}v`, part.pieces, true, true)])}
         </Box>
       </Box>
     )

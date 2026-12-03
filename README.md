@@ -69,12 +69,21 @@ my-project main ±3 file ↑1 chưa push          │ claude  ▰▰▰▰▰▱
   when neither has anything.
 
 The desktop band lays the same data out in two halves, in rows of two lines: a caption line, then the figures.
-On the left, where the work is, each named on the line of its figures: `folder`, `branch` (with the lines not yet committed, `+84 −8`) and `commit` (short hash,
-how long ago, the subject). On the right, a grid of how much is left: `context` over the 5h columns and `cache`
-over the week columns, then the `claude` and `codex` quota rows. The left half is as wide as its text and the grid
-follows it, keeping its width, so the gauges and resets never wrap. Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the weekly reset shows the hour alone
-(`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10 cells and the minutes. The
-`cache` caption adds `· 5m` only when the cache lives 5 minutes.
+On the left, where the work is, each named on the line of its figures: `folder`, `branch` (with the changed-file
+count and the lines not yet committed, `+84` in green `#50fa7b` and `−8` in red `#ff5555`, as git colours them) and
+`commit` (the subject; its caption line holds the short hash, how long ago and whether it is pushed, as in
+`aa836e3 · 7h = remote`). A repository with no commit yet keeps the push state on the branch line. On the right, a
+grid of how much is left: `context` over the 5h columns and `cache` over the week columns, then the `claude` and
+`codex` quota rows. The left half is as wide as its text and the grid follows it, keeping its width, so the gauges
+and resets never wrap; short of room, each line on the left stays on one row, cut with `…`.
+Every band gauge, `context` and `cache` included, has 20 cells (see Gauges), and the
+weekly reset shows the hour alone (`CN 15h`, not `CN 14h58`). The terminal status line and the Codex footer keep 10
+cells and the minutes. The `cache` caption adds `· 5m` only when the cache lives 5 minutes.
+
+The app gives the chat column a maximum width of its own, so even a wide window can leave the band under 130
+columns, too narrow for the 20-cell grid beside the workspace. There every band gauge takes 10 cells by the terminal
+line's rules (Quota, Context and Cache below); the labels and resets stay as they are. The threshold is
+`WIDE_MIN_COLUMNS` in `hooks/register.tsx`.
 
 Labels are in Vietnamese and the colours follow the Dracula palette.
 
