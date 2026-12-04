@@ -537,23 +537,59 @@ function codexWindow(raw) {
   return { percent: raw.used_percent, resetsAt: raw.resets_at * 1000 }
 }
 
-// The latest Codex rate-limit record in one rollout's text, or null.
+// Codex refuses a turn with this message once a window runs out; the refusal
+// carries no quota record, so the last record still shows the window short of full.
+const CODEX_LIMIT_MESSAGE = /usage limit/i
+
+// A turn Codex ended because the quota ran out, as its time, or null.
+function codexLimitAt(event) {
+  const message = event?.payload?.error?.message
+  if (event?.payload?.type !== 'task_complete' || typeof message !== 'string') return null
+  if (!CODEX_LIMIT_MESSAGE.test(message)) return null
+  const at = Date.parse(event.timestamp)
+  return isFinite(at) ? at : null
+}
+
+// The latest Codex rate-limit record in one rollout's text, and the latest
+// refusal for quota after it.
 function lastCodexSnapshot(text) {
   const lines = text.split('\n')
+  let limitedAt = null
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i]
-    if (!raw.includes('"token_count"') || !raw.includes('rate_limits')) continue
+    const isLimit = raw.includes('"task_complete"') && CODEX_LIMIT_MESSAGE.test(raw)
+    const isRecord = raw.includes('"token_count"') && raw.includes('rate_limits')
+    if (!isLimit && !isRecord) continue
     try {
       const event = JSON.parse(raw)
+      if (isLimit) {
+        limitedAt ??= codexLimitAt(event)
+        continue
+      }
       const limits = event?.payload?.rate_limits
       if (event?.payload?.type !== 'token_count' || !limits) continue
       // Other quota buckets can appear beside the regular Codex one.
       if (limits.limit_id && limits.limit_id !== 'codex') continue
       const at = Date.parse(event.timestamp)
-      return { at: isFinite(at) ? at : 0, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+      const snapshot = { at: isFinite(at) ? at : 0, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+      return { snapshot, limitedAt }
     } catch {}
   }
-  return null
+  return { snapshot: null, limitedAt }
+}
+
+// A refusal newer than the snapshot means a window ran out after it: the
+// fuller of the windows still open at that moment is the one that did.
+function exhaustCodex(snapshot, limitedAt) {
+  if (!snapshot || limitedAt == null || limitedAt <= (snapshot.at ?? 0)) return snapshot
+  const open = w => (w && w.resetsAt > limitedAt ? w : null)
+  const five = open(snapshot.five)
+  const week = open(snapshot.week)
+  if (!five && !week) return snapshot
+  const isWeek = week !== null && (five === null || week.percent > five.percent)
+  return isWeek
+    ? { ...snapshot, at: limitedAt, week: { ...week, percent: 100 } }
+    : { ...snapshot, at: limitedAt, five: { ...five, percent: 100 } }
 }
 
 // Codex keeps rollouts under sessions/YYYY/MM/DD; the newest file holds the
@@ -598,16 +634,14 @@ function sharedCodexSnapshot() {
 
 // The newest of the rollout's last record, the footer's shared quota and the
 // snapshot kept from before (a newer rollout without a quota record yet keeps
-// the older one).
+// the older one), marked full when Codex has since refused a turn for quota.
 function readCodex(previous, now) {
   const rollout = newestCodexRollout(now)
-  const candidates = [
-    rollout ? lastCodexSnapshot(readTail(rollout.file, rollout.size, CODEX_TAIL_BYTES)) : null,
-    sharedCodexSnapshot(),
-    previous,
-  ].filter(Boolean)
+  const read = rollout ? lastCodexSnapshot(readTail(rollout.file, rollout.size, CODEX_TAIL_BYTES)) : null
+  const candidates = [read?.snapshot, sharedCodexSnapshot(), previous].filter(Boolean)
   if (candidates.length === 0) return null
-  return candidates.reduce((a, b) => ((b.at ?? 0) > (a.at ?? 0) ? b : a))
+  const newest = candidates.reduce((a, b) => ((b.at ?? 0) > (a.at ?? 0) ? b : a))
+  return exhaustCodex(newest, read?.limitedAt ?? null)
 }
 
 // A window whose reset has passed since Codex last ran has started over, so

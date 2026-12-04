@@ -57,7 +57,10 @@ const SOON_MS = 15 * 60_000
 type CodexWindow = { percent: number; resetsAt: number }
 type CodexSnapshot = { at: number; five: CodexWindow | null; week: CodexWindow | null }
 // The newest rollout file as last read: it is read again only when it changes.
-type CodexCache = { file: string | null; size: number; snapshot: CodexSnapshot | null }
+type CodexCache = { file: string | null; size: number; snapshot: CodexSnapshot | null; limitedAt: number | null }
+// What one rollout says: its last quota record, and when a turn after it was
+// refused for running out of quota.
+type CodexRead = { snapshot: CodexSnapshot | null; limitedAt: number | null }
 
 const EMPTY_BAND: Band = { workspace: [], usage: [], context: null, cache: null }
 const bandAtom = atom({ plugin: 'cache-statusline', key: 'band' } as const, EMPTY_BAND)
@@ -314,25 +317,61 @@ function codexWindow(raw: unknown): CodexWindow | null {
   return { percent: w.used_percent, resetsAt: w.resets_at * 1000 }
 }
 
-// The latest Codex rate-limit record in one rollout's text, or null.
-function lastCodexSnapshot(text: string): CodexSnapshot | null {
+// Codex refuses a turn with this message once a window runs out; the refusal
+// carries no quota record, so the last record still shows the window short of full.
+const CODEX_LIMIT_MESSAGE = /usage limit/i
+
+// A turn Codex ended because the quota ran out, as its time, or null.
+function codexLimitAt(event: any): number | null {
+  const message = event?.payload?.error?.message
+  if (event?.payload?.type !== 'task_complete' || typeof message !== 'string') return null
+  if (!CODEX_LIMIT_MESSAGE.test(message)) return null
+  const at = Date.parse(event.timestamp)
+  return isFinite(at) ? at : null
+}
+
+// The latest Codex rate-limit record in one rollout's text, and the latest
+// refusal for quota after it.
+function lastCodexSnapshot(text: string): CodexRead {
   const lines = text.split('\n')
+  let limitedAt: number | null = null
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i] ?? ''
-    if (!raw.includes('"token_count"') || !raw.includes('rate_limits')) continue
+    const isLimit = raw.includes('"task_complete"') && CODEX_LIMIT_MESSAGE.test(raw)
+    const isRecord = raw.includes('"token_count"') && raw.includes('rate_limits')
+    if (!isLimit && !isRecord) continue
     try {
       const event = JSON.parse(raw)
+      if (isLimit) {
+        limitedAt ??= codexLimitAt(event)
+        continue
+      }
       const limits = event?.payload?.rate_limits
       if (event?.payload?.type !== 'token_count' || !limits) continue
       // Other quota buckets can appear beside the regular Codex one.
       if (limits.limit_id && limits.limit_id !== 'codex') continue
       const at = Date.parse(event.timestamp)
-      return { at: isFinite(at) ? at : 0, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+      const snapshot = { at: isFinite(at) ? at : 0, five: codexWindow(limits.primary), week: codexWindow(limits.secondary) }
+      return { snapshot, limitedAt }
     } catch {
       // A record still being written; the next refresh reads it whole.
     }
   }
-  return null
+  return { snapshot: null, limitedAt }
+}
+
+// A refusal newer than the snapshot means a window ran out after it: the
+// fuller of the windows still open at that moment is the one that did.
+function exhaustCodex(snapshot: CodexSnapshot | null, limitedAt: number | null): CodexSnapshot | null {
+  if (!snapshot || limitedAt === null || limitedAt <= snapshot.at) return snapshot
+  const open = (w: CodexWindow | null) => (w !== null && w.resetsAt > limitedAt ? w : null)
+  const five = open(snapshot.five)
+  const week = open(snapshot.week)
+  if (!five && !week) return snapshot
+  const isWeek = week !== null && (five === null || week.percent > five.percent)
+  return isWeek
+    ? { ...snapshot, at: limitedAt, week: { ...week, percent: 100 } }
+    : { ...snapshot, at: limitedAt, five: { ...five!, percent: 100 } }
 }
 
 // Codex keeps rollouts under sessions/YYYY/MM/DD; the newest file holds the
@@ -371,12 +410,13 @@ async function sharedCodexSnapshot($: EngineInterface): Promise<CodexSnapshot | 
   }
 }
 
-// The newer of the newest rollout's last record and the footer's shared quota.
+// The newer of the newest rollout's last record and the footer's shared quota,
+// marked full when Codex has since refused a turn for quota.
 async function readCodex($: EngineInterface, cache: CodexCache, now: number): Promise<CodexSnapshot | null> {
   const fromRollout = await readRollout($, cache, now)
   const shared = await sharedCodexSnapshot($)
-  if (!fromRollout || !shared) return fromRollout ?? shared
-  return shared.at > fromRollout.at ? shared : fromRollout
+  const newest = !fromRollout || !shared ? fromRollout ?? shared : shared.at > fromRollout.at ? shared : fromRollout
+  return exhaustCodex(newest, cache.limitedAt)
 }
 
 async function readRollout($: EngineInterface, cache: CodexCache, now: number): Promise<CodexSnapshot | null> {
@@ -388,11 +428,13 @@ async function readRollout($: EngineInterface, cache: CodexCache, now: number): 
 
   const offset = Math.max(0, file.size - CODEX_TAIL_BYTES)
   const text = await $.fs.read(file.path, { offset, length: file.size - offset })
-  const snapshot = typeof text === 'string' ? lastCodexSnapshot(text) : null
+  const read = typeof text === 'string' ? lastCodexSnapshot(text) : { snapshot: null, limitedAt: null }
   cache.file = file.path
   cache.size = file.size
-  // A newer rollout without a quota record yet keeps the older snapshot.
-  if (snapshot) cache.snapshot = snapshot
+  // A newer rollout without a quota record yet keeps the older snapshot; a run
+  // refused for quota writes no record, only the refusal.
+  if (read.snapshot) cache.snapshot = read.snapshot
+  if (read.limitedAt !== null) cache.limitedAt = Math.max(cache.limitedAt ?? 0, read.limitedAt)
   return cache.snapshot
 }
 
@@ -827,7 +869,7 @@ export const register: Register = on => {
     context: null,
     narrow: { claude: null, codexRow: null, context: null },
     drawnCache: null,
-    codex: { file: null, size: 0, snapshot: null },
+    codex: { file: null, size: 0, snapshot: null, limitedAt: null },
     sharedUsage: null,
     claudeLimits: null,
     active: emptyActive(),
