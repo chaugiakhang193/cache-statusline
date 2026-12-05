@@ -1,5 +1,7 @@
 # cache-statusline
 
+![Desktop band, sample data: every gauge level, the cache draining, the pace triangles moving](docs/band.gif)
+
 Claude and Codex plan usage, the current session's context window and prompt-cache countdown, and the workspace,
 drawn in three places from one folder:
 
